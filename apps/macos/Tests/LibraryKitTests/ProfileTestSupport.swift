@@ -47,6 +47,16 @@ final class TestFolder: @unchecked Sendable {
     }
 }
 
+/// Runs work that blocks (a wait for the file lock or the keychain) on a thread of its own. In a plain `Task` it would
+/// hold one of the few threads all async tests share, one per core: three such waits stop the whole run on a CI machine.
+func onOwnThread<Value: Sendable>(_ work: @escaping @Sendable () -> Value) -> Task<Value, Never> {
+    Task {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+            Thread.detachNewThread { continuation.resume(returning: work()) }
+        }
+    }
+}
+
 /// The path a store reports for a URL (normalized, absolute).
 func normalized(_ url: URL) -> String { VideoFingerprint.normalizedPath(url) }
 

@@ -64,7 +64,7 @@ private final class ProbingSecrets: SecretStore, @unchecked Sendable {
 
         // Another process holds the file lock; a writer on this store polls for it.
         let held = try ProfileFileLock.acquire(at: store.lockURL, timeout: 1)
-        let writer = Task.detached { try? store.recordWatch(video) }
+        let writer = onOwnThread { try? store.recordWatch(video) }
         try await Task.sleep(for: .milliseconds(200))
 
         let started = ContinuousClock.now
@@ -92,7 +92,7 @@ private final class ProbingSecrets: SecretStore, @unchecked Sendable {
         #expect(b.isLoggedIn)
 
         let held = try ProfileFileLock.acquire(at: a.lockURL, timeout: 1)
-        let writer = Task.detached { try? a.recordWatch(video) }
+        let writer = onOwnThread { try? a.recordWatch(video) }
         try await Task.sleep(for: .milliseconds(150))
         let started = ContinuousClock.now
         #expect(b.currentUsername == "emre")

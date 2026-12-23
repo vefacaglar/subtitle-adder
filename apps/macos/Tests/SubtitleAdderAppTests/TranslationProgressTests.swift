@@ -132,9 +132,9 @@ import Testing
     @Test func theBackgroundFlagFollowsTheRunAndKeepsTheControlsDisabled() async throws {
         let transcribe = """
         echo '{"event": "partial", "language": "tr", "sentences": [\((1...12).map { sentenceJSON($0, "Satır \($0).") }.joined(separator: ", "))]}'
-        exec sleep 5
+        exec sleep 30
         """
-        let engine = try FakeEngine.make(transcribe: transcribe, translate: "exec sleep 5")
+        let engine = try FakeEngine.make(transcribe: transcribe, translate: "exec sleep 30")
         let vm = makeModel(engine: engine)
         vm.externalLlmEnabled = true
         vm.externalLlmUrl = "10.0.0.2:11434"

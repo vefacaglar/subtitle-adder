@@ -57,14 +57,14 @@ private final class GatedSecrets: SecretStore, @unchecked Sendable {
         // A new launch: one thread's plain read starts the restore and waits on the keychain.
         secrets.close()
         let second = folder.makeStore(secrets: secrets)
-        let reader = Task.detached { second.currentUsername }
+        let reader = onOwnThread { second.currentUsername }
         for _ in 0..<2000 where !secrets.wasAskedWhileClosed { try await Task.sleep(for: .milliseconds(5)) }
         try #require(secrets.wasAskedWhileClosed)
         // A plain read meanwhile does not wait: it sees nobody yet.
         #expect(second.isLoggedIn == false)
         // `refresh()` does: when it returns the restore is over. The answer comes while it waits.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { secrets.open() }
-        second.refresh()
+        await onOwnThread { second.refresh() }.value
         #expect(second.isLoggedIn)
         #expect(await reader.value == "emre")
     }

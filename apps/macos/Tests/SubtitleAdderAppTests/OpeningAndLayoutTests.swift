@@ -208,7 +208,7 @@ import Testing
     // MARK: - Coalescing
 
     /// Polls instead of sleeping a fixed time: other suites keep the main actor busy, which delays the timer.
-    private func waitUntil(timeout: Double = 5, _ condition: () -> Bool) async throws {
+    private func waitUntil(timeout: Double = 30, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     }
