@@ -45,11 +45,13 @@ internal static class WindowsDataProtection
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
-    public static byte[]? Protect(byte[] data, byte[] entropy) => Run(data, entropy, protect: true);
+    /// <param name="description">Optional readable label stored in the blob; not needed to unprotect it.</param>
+    public static byte[]? Protect(byte[] data, byte[] entropy, string? description = null) =>
+        Run(data, entropy, protect: true, description);
 
     public static byte[]? Unprotect(byte[] data, byte[] entropy) => Run(data, entropy, protect: false);
 
-    private static byte[]? Run(byte[] data, byte[] entropy, bool protect)
+    private static byte[]? Run(byte[] data, byte[] entropy, bool protect, string? description = null)
     {
         var input = ToBlob(data);
         var optionalEntropy = ToBlob(entropy);
@@ -57,7 +59,7 @@ internal static class WindowsDataProtection
         try
         {
             var ok = protect
-                ? CryptProtectData(ref input, null, ref optionalEntropy, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref output)
+                ? CryptProtectData(ref input, description, ref optionalEntropy, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref output)
                 : CryptUnprotectData(ref input, IntPtr.Zero, ref optionalEntropy, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref output);
             if (!ok || output.pbData == IntPtr.Zero) return null;
             var result = new byte[output.cbData];

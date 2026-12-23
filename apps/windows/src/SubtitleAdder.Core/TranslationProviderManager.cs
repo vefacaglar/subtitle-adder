@@ -23,6 +23,22 @@ public sealed record TranslationProviderPreset(
     public string Name => LocalizeName ? L(RawName) : RawName;
 }
 
+/// <summary>How the API key of a provider in memory relates to the stored one.</summary>
+public enum ApiKeyStatus
+{
+    /// <summary>As stored: the encrypted key, or none.</summary>
+    Stored,
+
+    /// <summary>There is, or may be, a stored key that cannot be read. It is kept until a new one is entered.</summary>
+    Unreadable,
+
+    /// <summary>The change could not be stored: it holds for this session and is tried again with every save.</summary>
+    NotSaved,
+
+    /// <summary>A plain-text key of an earlier version that could not be encrypted yet: in use, and still in the file.</summary>
+    PlaintextOnDisk,
+}
+
 /// <summary>
 /// A saved translation provider configuration profile (cloud API or LAN server).
 /// </summary>
@@ -38,6 +54,9 @@ public sealed record TranslationProviderProfile
     public IReadOnlyList<string> DiscoveredModels { get; init; } = [];
 
     [JsonIgnore]
+    public ApiKeyStatus KeyStatus { get; init; }
+
+    [JsonIgnore]
     public string PresetName => TranslationProviderManager.GetPreset(PresetId).Name;
 
     [JsonIgnore]
@@ -45,13 +64,28 @@ public sealed record TranslationProviderProfile
     {
         get
         {
-            var trimmed = (ApiKey ?? "").Trim();
-            if (trimmed.Length == 0) return L("Anahtar yok");
-            if (trimmed.Length <= 4) return "••••";
-            if (trimmed.Length <= 8) return $"••••{trimmed[^4..]}";
-            var prefixLen = trimmed.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ? 3 : 3;
-            return $"{trimmed[..prefixLen]}••••{trimmed[^4..]}";
+            var trimmed = ApiKey.Trim();
+            var masked = trimmed.Length switch
+            {
+                0 => L("Anahtar yok"),
+                <= 4 => "••••",
+                <= 8 => $"••••{trimmed[^4..]}",
+                _ => $"{trimmed[..3]}••••{trimmed[^4..]}",
+            };
+            return KeyStatus switch
+            {
+                ApiKeyStatus.Unreadable => L("Anahtar okunamadı"),
+                ApiKeyStatus.NotSaved => $"{masked} · {L("API anahtarı kaydedilemedi. Yeniden girip tekrar dene.")}",
+                _ => masked,
+            };
         }
+    }
+
+    /// <summary>Keeps the key out of <see cref="object.ToString"/>, and so out of logs and crash reports.</summary>
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"Id = {Id}, PresetId = {PresetId}, Name = {Name}");
+        return true;
     }
 
     [JsonIgnore]
@@ -85,7 +119,8 @@ public sealed record TranslationProviderProfile
 
 /// <summary>
 /// Manages multiple OpenAI-compatible API translation providers (OpenCode Go, OpenRouter, OpenAI, DeepSeek,
-/// Groq, Google Gemini, LAN Ollama/LM Studio, Custom), persists them to <c>translation-providers.json</c>,
+/// Groq, Google Gemini, LAN Ollama/LM Studio, Custom), persists them to <c>translation-providers.json</c> and their API
+/// keys, encrypted, to the files of <see cref="ProviderKeyStore"/> next to it (<c>apiKey</c> in the JSON stays empty),
 /// and synchronizes the active provider with <see cref="ExternalLlmState.Shared"/>.
 /// </summary>
 public sealed partial class TranslationProviderManager : ObservableObject
@@ -166,15 +201,18 @@ public sealed partial class TranslationProviderManager : ObservableObject
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     private readonly Lock _lock = new();
     private readonly HttpClient _http;
+    private readonly ProviderKeyStore _keys;
     private readonly StateSyncBroker _broker;
     private readonly IDisposable _brokerSubscription;
     private List<TranslationProviderProfile> _providers = [];
     private Guid? _activeProviderId;
+    private FileProblem _fileProblem;
     private bool _isTesting;
 
     public TranslationProviderManager(string? filePath = null, HttpMessageHandler? httpHandler = null, StateSyncBroker? broker = null)
     {
         FilePath = Path.GetFullPath(filePath ?? DefaultFilePath);
+        _keys = new ProviderKeyStore(Path.GetDirectoryName(FilePath)!);
         _broker = broker ?? StateSyncBroker.Shared;
         _http = httpHandler is not null
             ? new HttpClient(httpHandler) { Timeout = TimeSpan.FromSeconds(8) }
@@ -249,7 +287,6 @@ public sealed partial class TranslationProviderManager : ObservableObject
             Name = resolvedName,
             PresetId = preset.Id,
             BaseUrl = resolvedUrl,
-            ApiKey = resolvedKey,
             Model = resolvedModel,
             AsyncTranslation = asyncTranslation,
             DiscoveredModels = [],
@@ -257,6 +294,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
 
         lock (_lock)
         {
+            if (resolvedKey.Length > 0) profile = StoreEnteredKey(profile, resolvedKey);
             _providers.Add(profile);
             if (setActive)
             {
@@ -270,6 +308,10 @@ public sealed partial class TranslationProviderManager : ObservableObject
         return profile;
     }
 
+    /// <summary>
+    /// An empty <paramref name="apiKey"/> deletes the stored key, unless that key could not be read: the form was empty for
+    /// that reason only, and the key is kept.
+    /// </summary>
     public void UpdateProvider(
         Guid id,
         string name,
@@ -285,14 +327,15 @@ public sealed partial class TranslationProviderManager : ObservableObject
             if (index < 0) return;
             var existing = _providers[index];
             var preset = GetPreset(existing.PresetId);
-            _providers[index] = existing with
+            var next = existing with
             {
                 Name = !string.IsNullOrWhiteSpace(name) ? name.Trim() : preset.Name,
                 BaseUrl = (baseUrl ?? "").Trim(),
-                ApiKey = (apiKey ?? "").Trim(),
                 Model = (model ?? "").Trim(),
                 AsyncTranslation = asyncTranslation,
             };
+            var enteredKey = (apiKey ?? "").Trim();
+            _providers[index] = enteredKey == existing.ApiKey ? next : StoreEnteredKey(next, enteredKey);
             SaveToDiskLocked();
             updated = true;
         }
@@ -339,6 +382,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
                     _activeProviderId = null;
                 }
                 SaveToDiskLocked();
+                _keys.Remove(id);
                 removed = true;
             }
         }
@@ -383,12 +427,23 @@ public sealed partial class TranslationProviderManager : ObservableObject
     {
         lock (_lock)
         {
-            if (_providers.Find(p => p.Id == _activeProviderId) is { } active && !string.IsNullOrWhiteSpace(active.BaseUrl))
-                ExternalLlmState.Shared.Set(enabled: true, active.BaseUrl.Trim(), active.Model.Trim(), active.ApiKey.Trim());
-            else
+            var index = _providers.FindIndex(p => p.Id == _activeProviderId);
+            if (index < 0 || string.IsNullOrWhiteSpace(_providers[index].BaseUrl))
+            {
                 ExternalLlmState.Shared.Set(enabled: false, url: "", model: "", apiKey: "");
+                return;
+            }
+            // The key files may have been locked only for a moment.
+            if (_providers[index].KeyStatus == ApiKeyStatus.Unreadable) _providers[index] = ReadKey(_providers[index]);
+            var active = _providers[index];
+            ExternalLlmState.Shared.Set(
+                enabled: true, active.BaseUrl.Trim(), active.Model.Trim(), active.ApiKey, apiKeyUnreadable: IsKeyMissing(active));
         }
     }
+
+    /// <summary>The provider needs a key and has one that cannot be read, so a request could only be rejected.</summary>
+    private static bool IsKeyMissing(TranslationProviderProfile provider) =>
+        provider.KeyStatus == ApiKeyStatus.Unreadable && GetPreset(provider.PresetId).RequiresApiKey;
 
     public void UpdateProviderDiscoveredModels(Guid id, IReadOnlyList<string> discoveredModels, string? selectedModel = null)
     {
@@ -686,14 +741,15 @@ public sealed partial class TranslationProviderManager : ObservableObject
         Guid providerId,
         CancellationToken cancellationToken = default)
     {
-        TranslationProviderProfile? profile;
-        lock (_lock)
-        {
-            profile = _providers.FirstOrDefault(p => p.Id == providerId);
-        }
+        var profile = Providers.FirstOrDefault(p => p.Id == providerId);
         if (profile is null)
         {
             return (false, L("Sağlayıcı bulunamadı."), []);
+        }
+        if (profile.KeyStatus == ApiKeyStatus.Unreadable) profile = ReadKey(profile);
+        if (IsKeyMissing(profile))
+        {
+            return (false, L("%@ için API anahtarı okunamadı. Anahtarı yeniden girip tekrar dene.", profile.Name), profile.AvailableModels);
         }
 
         var (success, message, models) = await TestAndFetchModelsAsync(
@@ -1030,49 +1086,160 @@ public sealed partial class TranslationProviderManager : ObservableObject
         public List<TranslationProviderProfile> Providers { get; set; } = [];
     }
 
+    /// <summary>Why the providers file must not simply be overwritten.</summary>
+    private enum FileProblem
+    {
+        None,
+
+        /// <summary>It could not be read: what it holds is merged in before the next save.</summary>
+        Unreadable,
+
+        /// <summary>It is not a providers file: a copy is set aside before the next save.</summary>
+        Damaged,
+    }
+
+    /// <summary><paramref name="state"/> is <c>null</c> when there is nothing to load, or nothing that can be read.</summary>
+    private FileProblem ReadState(out PersistedState? state)
+    {
+        state = null;
+        switch (ProviderFiles.Read(FilePath, out var content))
+        {
+            case ProviderFileState.Missing: return FileProblem.None;
+            case ProviderFileState.Unreadable: return FileProblem.Unreadable;
+        }
+        try
+        {
+            state = JsonSerializer.Deserialize<PersistedState>(ProviderFiles.Decode(content), JsonOptions);
+            return FileProblem.None;
+        }
+        catch (JsonException)
+        {
+            return FileProblem.Damaged;
+        }
+    }
+
     private void LoadFromDisk()
     {
         lock (_lock)
         {
-            try
-            {
-                if (AtomicFileStore.ReadAllTextShared(FilePath) is not { } json) return;
-                var state = JsonSerializer.Deserialize<PersistedState>(json, JsonOptions);
-                if (state is null) return;
-                _providers = state.Providers ?? [];
-                _activeProviderId = state.ActiveProviderId is { } id && _providers.Any(p => p.Id == id)
-                    ? id
-                    : null;
-            }
-            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-            {
-                _providers = [];
-                _activeProviderId = null;
-            }
+            _fileProblem = ReadState(out var state);
+            if (state is null) return;
+            _providers = LoadProvidersLocked(state, out var keysMoved);
+            _activeProviderId = state.ActiveProviderId is { } id && _providers.Any(p => p.Id == id)
+                ? id
+                : null;
+            if (keysMoved) SaveToDiskLocked();
         }
     }
 
+    /// <summary>
+    /// The providers of a file with their keys. A plain-text key in the file is newer than the encrypted one: every version
+    /// that knows the encrypted store leaves the field empty. It is moved there, and stays in the file until that worked.
+    /// </summary>
+    /// <param name="keysMoved">The file still holds a plain-text key that is now stored encrypted, so it must be rewritten.</param>
+    private List<TranslationProviderProfile> LoadProvidersLocked(PersistedState state, out bool keysMoved)
+    {
+        keysMoved = false;
+        var loaded = new List<TranslationProviderProfile>();
+        // A null in the file means the default value.
+        foreach (var saved in (state.Providers ?? []).OfType<TranslationProviderProfile>())
+        {
+            var provider = saved with
+            {
+                Name = saved.Name ?? "",
+                PresetId = saved.PresetId ?? "custom",
+                BaseUrl = saved.BaseUrl ?? "",
+                ApiKey = (saved.ApiKey ?? "").Trim(),
+                Model = saved.Model ?? "",
+                DiscoveredModels = saved.DiscoveredModels ?? [],
+            };
+            if (provider.ApiKey.Length > 0)
+            {
+                provider = EncryptPlaintextKey(provider);
+                keysMoved |= provider.KeyStatus == ApiKeyStatus.Stored;
+            }
+            else if (_providers.FirstOrDefault(p => p.Id == saved.Id) is { KeyStatus: ApiKeyStatus.NotSaved } current)
+            {
+                provider = provider with { ApiKey = current.ApiKey, KeyStatus = current.KeyStatus };
+            }
+            else
+            {
+                provider = ReadKey(provider);
+            }
+            loaded.Add(provider);
+        }
+        return loaded;
+    }
+
+    private TranslationProviderProfile ReadKey(TranslationProviderProfile provider) =>
+        _keys.TryRead(provider.Id, out var key)
+            ? provider with { ApiKey = key.Trim(), KeyStatus = ApiKeyStatus.Stored }
+            : provider with { ApiKey = "", KeyStatus = ApiKeyStatus.Unreadable };
+
+    /// <summary>Stores a key the user entered, or deletes the stored one when <paramref name="key"/> is empty.</summary>
+    private TranslationProviderProfile StoreEnteredKey(TranslationProviderProfile provider, string key)
+    {
+        var stored = key.Length > 0 ? _keys.Set(provider.Id, key, replaceUnreadable: true) : _keys.Remove(provider.Id);
+        return provider with { ApiKey = key, KeyStatus = stored ? ApiKeyStatus.Stored : ApiKeyStatus.NotSaved };
+    }
+
+    /// <summary>Moves the plain-text key of an earlier version into the encrypted store, which is left alone if unreadable.</summary>
+    private TranslationProviderProfile EncryptPlaintextKey(TranslationProviderProfile provider) => provider with
+    {
+        KeyStatus = _keys.Set(provider.Id, provider.ApiKey, replaceUnreadable: false)
+            ? ApiKeyStatus.Stored
+            : ApiKeyStatus.PlaintextOnDisk,
+    };
+
     private void SaveToDiskLocked()
     {
-        try
+        if (!PrepareSaveLocked()) return;
+        for (var i = 0; i < _providers.Count; i++)
         {
-            var dir = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrEmpty(dir))
+            var provider = _providers[i];
+            _providers[i] = provider.KeyStatus switch
             {
-                Directory.CreateDirectory(dir);
-            }
-            var state = new PersistedState
-            {
-                ActiveProviderId = _activeProviderId,
-                Providers = _providers,
+                ApiKeyStatus.Unreadable => ReadKey(provider),
+                ApiKeyStatus.NotSaved => StoreEnteredKey(provider, provider.ApiKey),
+                ApiKeyStatus.PlaintextOnDisk => EncryptPlaintextKey(provider),
+                _ => provider,
             };
-            var json = JsonSerializer.Serialize(state, JsonOptions);
-            AtomicFileStore.WriteAllTextAtomic(FilePath, json);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        var state = new PersistedState
         {
-            // Keep state in memory for the current session if disk write fails.
+            ActiveProviderId = _activeProviderId,
+            Providers = [.. _providers.Select(p => p.KeyStatus == ApiKeyStatus.PlaintextOnDisk ? p : p with { ApiKey = "" })],
+        };
+        // If the write fails, the state is kept in memory for the current session.
+        ProviderFiles.Write(FilePath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonOptions)));
+    }
+
+    /// <summary>
+    /// Makes sure that a save loses nothing of a file that could not be loaded; <c>false</c> when it must not be replaced.
+    /// </summary>
+    private bool PrepareSaveLocked()
+    {
+        if (_fileProblem == FileProblem.Unreadable)
+        {
+            _fileProblem = ReadState(out var onDisk);
+            if (_fileProblem == FileProblem.Unreadable) return false;
+            if (onDisk is not null)
+            {
+                var saved = LoadProvidersLocked(onDisk, out _);
+                var known = _providers.Select(p => saved.FirstOrDefault(s => s.Id == p.Id) is { } s
+                    ? p with { ApiKey = s.ApiKey, KeyStatus = s.KeyStatus }
+                    : p);
+                _providers = [.. saved.Where(s => _providers.All(p => p.Id != s.Id)), .. known];
+                if (_activeProviderId is null && _providers.Any(p => p.Id == onDisk.ActiveProviderId))
+                    _activeProviderId = onDisk.ActiveProviderId;
+            }
         }
+        if (_fileProblem == FileProblem.Damaged)
+        {
+            if (!ProviderFiles.SetAside(FilePath)) return false;
+            _fileProblem = FileProblem.None;
+        }
+        return true;
     }
 
     private void OnBrokerEvent(StateSyncEvent evt)
