@@ -21,10 +21,13 @@ public sealed record TranscribeOptions
 
     /// <summary>Known speaker count (<c>--speakers</c>); <c>null</c> means automatic. Only used with <see cref="Diarize"/>.</summary>
     public int? Speakers { get; init; }
+
+    /// <summary>Container stream index of the audio to use (<c>--audio-track</c>); <c>null</c> leaves the choice to the engine.</summary>
+    public int? AudioTrack { get; init; }
 }
 
 /// <summary>Runs the engine as a subprocess and speaks protocol v1 (JSON line events on stdout).</summary>
-public sealed class EngineClient : IEngineClient
+public sealed partial class EngineClient : IEngineClient
 {
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -92,6 +95,7 @@ public sealed class EngineClient : IEngineClient
         var args = new List<string> { "transcribe", video, "--out-dir", outDir, "--model", options.Model, "--json", "--format" };
         args.AddRange(options.Formats.Select(f => f.RawValue()));
         if (options.Language is { } language) args.AddRange(["--language", language]);
+        args.AddRange(AudioTrackArguments(options.AudioTrack));
         if (options.Diarize)
         {
             args.Add("--diarize");
@@ -144,7 +148,7 @@ public sealed class EngineClient : IEngineClient
             if (line is null) break;
             if (line.Length == 0) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            var engineEvent = EngineEvent.Decode(line);
+            if (EngineEvent.Decode(line) is not { } engineEvent) continue;  // an event type this version doesn't know
             if (engineEvent is EngineEvent.Error error)
                 engineError = error.Message;
             else

@@ -6,10 +6,28 @@ namespace SubtitleAdder.EngineKit;
 /// </summary>
 public interface IEngineClient
 {
-    /// <inheritdoc cref="EngineClient.ExtractAudio"/>
+    /// <inheritdoc cref="EngineClient.ExtractAudio(string, string, CancellationToken)"/>
     IAsyncEnumerable<EngineEvent> ExtractAudio(
         string video, string outDir, CancellationToken cancellationToken = default) =>
         AsyncEnumerable.Empty<EngineEvent>();
+
+    /// <inheritdoc cref="EngineClient.ExtractAudio(string, string, int?, CancellationToken)"/>
+    IAsyncEnumerable<EngineEvent> ExtractAudio(
+        string video, string outDir, int? audioTrack, CancellationToken cancellationToken = default) =>
+        ExtractAudio(video, outDir, cancellationToken);
+
+    /// <inheritdoc cref="EngineClient.TracksAsync"/>
+    Task<MediaTracks> TracksAsync(string media, CancellationToken cancellationToken = default) =>
+        Task.FromResult(MediaTracks.Empty);
+
+    /// <inheritdoc cref="EngineClient.ExtractSubtitles"/>
+    IAsyncEnumerable<EngineEvent> ExtractSubtitles(
+        string media, int track, string? outDir = null, CancellationToken cancellationToken = default) =>
+        AsyncEnumerable.Empty<EngineEvent>();
+
+    /// <inheritdoc cref="EngineClient.MakePreviewAsync"/>
+    Task MakePreviewAsync(string media, string output, int? audioTrack = null, CancellationToken cancellationToken = default) =>
+        Task.FromException(new NotSupportedException());
 
     /// <inheritdoc cref="EngineClient.Transcribe"/>
     IAsyncEnumerable<EngineEvent> Transcribe(

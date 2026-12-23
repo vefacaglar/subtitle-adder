@@ -23,12 +23,6 @@ public class EngineKitTests
         Assert.Equal("translating", EngineStage.Translating.RawValue());
     }
 
-    [Fact]
-    public void UnknownEventThrows()
-    {
-        Assert.ThrowsAny<System.Text.Json.JsonException>(() => EngineEvent.Decode("""{"event": "mystery"}"""));
-    }
-
     [Theory]
     [InlineData("""{"stage": "transcribing"}""")]
     [InlineData("""[1]""")]

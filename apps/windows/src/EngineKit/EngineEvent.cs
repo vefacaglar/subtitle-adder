@@ -13,6 +13,7 @@ public enum EngineStage
     Diarizing,
     Segmenting,
     Translating,
+    ExtractingSubtitles,
     Unknown,
 }
 
@@ -28,6 +29,7 @@ public static class EngineStages
         EngineStage.Diarizing => "diarizing",
         EngineStage.Segmenting => "segmenting",
         EngineStage.Translating => "translating",
+        EngineStage.ExtractingSubtitles => "extracting_subtitles",
         _ => "unknown",
     };
 
@@ -40,6 +42,7 @@ public static class EngineStages
         "diarizing" => EngineStage.Diarizing,
         "segmenting" => EngineStage.Segmenting,
         "translating" => EngineStage.Translating,
+        "extracting_subtitles" => EngineStage.ExtractingSubtitles,
         _ => EngineStage.Unknown,
     };
 }
@@ -69,10 +72,34 @@ public abstract record EngineEvent
         public override int GetHashCode() => HashCode.Combine(Language, Sentences.Count);
     }
 
+    /// <summary>The streams of a media file (<c>tracks</c>).</summary>
+    public sealed record Tracks(MediaTracks Value) : EngineEvent;
+
+    /// <summary>Every line read from a text subtitle track so far, not only the new ones (<c>extract-subtitles</c>).</summary>
+    public sealed record Subtitles(int Track, bool Complete, IReadOnlyList<Sentence> Sentences) : EngineEvent
+    {
+        public bool Equals(Subtitles? other) =>
+            other is not null && Track == other.Track && Complete == other.Complete && Sentences.SequenceEqual(other.Sentences);
+
+        public override int GetHashCode() => HashCode.Combine(Track, Complete, Sentences.Count);
+    }
+
+    /// <summary>The pictures of a picture subtitle track that are new since the event before (<c>extract-subtitles</c>).</summary>
+    public sealed record Pictures(int Track, bool Complete, IReadOnlyList<SubtitlePicture> Items) : EngineEvent
+    {
+        public bool Equals(Pictures? other) =>
+            other is not null && Track == other.Track && Complete == other.Complete && Items.SequenceEqual(other.Items);
+
+        public override int GetHashCode() => HashCode.Combine(Track, Complete, Items.Count);
+    }
+
     public sealed record Error(string Message) : EngineEvent;
 
-    /// <summary>Decodes one stdout line. Throws <see cref="JsonException"/> on invalid JSON or an unknown event.</summary>
-    public static EngineEvent Decode(string line)
+    /// <summary>
+    /// Decodes one stdout line. <c>null</c> for an event type this version does not know, so a newer engine can add events
+    /// without breaking the app. Throws <see cref="JsonException"/> on invalid JSON or a known event with a bad payload.
+    /// </summary>
+    public static EngineEvent? Decode(string line)
     {
         using var document = JsonDocument.Parse(line);
         var root = document.RootElement;
@@ -101,11 +128,24 @@ public abstract record EngineEvent
                 return new Translation(
                     translation.Language ?? throw new JsonException("language missing"),
                     translation.Sentences ?? throw new JsonException("sentences missing"));
+            case "tracks":
+                var tracks = root.Deserialize<TracksPayload>(options) ?? throw new JsonException("tracks payload");
+                return new Tracks(new MediaTracks(
+                    tracks.Audio ?? throw new JsonException("audio missing"),
+                    tracks.Subtitles ?? throw new JsonException("subtitles missing")));
+            case "subtitles":
+                var subtitles = root.Deserialize<SubtitlesPayload>(options) ?? throw new JsonException("subtitles payload");
+                return new Subtitles(subtitles.Track, subtitles.Complete, subtitles.Sentences ?? throw new JsonException("sentences missing"));
+            case "pictures":
+                var pictures = root.Deserialize<PicturesPayload>(options) ?? throw new JsonException("pictures payload");
+                var items = pictures.Pictures ?? throw new JsonException("pictures missing");
+                return new Pictures(pictures.Track, pictures.Complete,
+                    [.. items.Select(p => p with { CanvasWidth = pictures.Width, CanvasHeight = pictures.Height })]);
             case "error":
                 var error = root.Deserialize<ErrorPayload>(options) ?? throw new JsonException("error payload");
                 return new Error(error.Message ?? throw new JsonException("message missing"));
             default:
-                throw new JsonException($"bilinmeyen olay: {name}");
+                return null;
         }
     }
 
@@ -116,6 +156,22 @@ public abstract record EngineEvent
     private sealed record TranslationPayload(
         [property: JsonPropertyName("language")] string Language,
         [property: JsonPropertyName("sentences")] IReadOnlyList<Sentence> Sentences);
+
+    private sealed record TracksPayload(
+        [property: JsonPropertyName("audio")] IReadOnlyList<AudioTrackInfo> Audio,
+        [property: JsonPropertyName("subtitles")] IReadOnlyList<SubtitleTrackInfo> Subtitles);
+
+    private sealed record SubtitlesPayload(
+        [property: JsonPropertyName("track")] int Track,
+        [property: JsonPropertyName("complete")] bool Complete,
+        [property: JsonPropertyName("sentences")] IReadOnlyList<Sentence> Sentences);
+
+    private sealed record PicturesPayload(
+        [property: JsonPropertyName("track")] int Track,
+        [property: JsonPropertyName("complete")] bool Complete,
+        [property: JsonPropertyName("width")] double Width,
+        [property: JsonPropertyName("height")] double Height,
+        [property: JsonPropertyName("pictures")] IReadOnlyList<SubtitlePicture> Pictures);
 
     private sealed record ErrorPayload([property: JsonPropertyName("message")] string Message);
 }
