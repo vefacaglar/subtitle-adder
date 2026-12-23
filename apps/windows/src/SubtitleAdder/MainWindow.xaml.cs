@@ -1526,19 +1526,18 @@ public sealed partial class MainWindow : Window
         {
             deferral.Complete();
         }
-        var files = items.OfType<StorageFile>().ToList();
-        var videoFiles = files.Where(f => !SubtitleParser.IsSubtitleFile(f.Path)).ToList();
-        var subtitleFile = files.FirstOrDefault(f => SubtitleParser.IsSubtitleFile(f.Path));
-
-        if (videoFiles.Count > 1 || (_isPlaylistTabActive && videoFiles.Count > 0))
+        var drop = DropPlan.For(items.OfType<StorageFile>().Select(f => f.Path), _isPlaylistTabActive);
+        if (drop.PlaylistVideos.Count > 0)
         {
-            Vm.AddToPlaylist(videoFiles.Select(f => f.Path));
+            Vm.AddToPlaylist(drop.PlaylistVideos);
             SwitchTab(playlist: true);
             return;
         }
 
-        if (videoFiles.FirstOrDefault() is { } videoFile) Vm.OpenVideo(videoFile.Path);
-        if (subtitleFile is not null) Vm.TryLoadSubtitleFile(subtitleFile.Path);
+        // The Platform tab hides the player: show it, or the drop would seem to do nothing.
+        if (drop.OpensInPlayer && _activeTab == WorkspaceTab.Platform) SwitchTab(playlist: false);
+        if (drop.Video is not null) Vm.OpenVideo(drop.Video);
+        if (drop.Subtitle is not null) Vm.TryLoadSubtitleFile(drop.Subtitle);
     }
 
     /// <summary>Opens one or more media or subtitle files received from command-line arguments, "Open with", or a second instance.</summary>
