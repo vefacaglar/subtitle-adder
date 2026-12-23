@@ -161,6 +161,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "tr": "Ses okunamadı: {error}",
         "en": "Could not read the audio: {error}",
     },
+    "media_read_failed": {
+        "tr": "Dosya okunamadı: {error}",
+        "en": "Could not read the file: {error}",
+    },
+    "not_audio_track": {
+        "tr": "Dosyada {index} numaralı bir ses izi yok.",
+        "en": "The file has no audio track number {index}.",
+    },
     "unknown_format": {
         "tr": "Bilinmeyen format: {format}",
         "en": "Unknown format: {format}",

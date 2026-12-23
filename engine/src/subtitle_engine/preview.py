@@ -10,12 +10,20 @@ import av
 from .i18n import t
 
 
-def make_preview(source: Path | BinaryIO, output: Path) -> None:
+def make_preview(source: Path | BinaryIO, output: Path, audio_track: int | None = None) -> None:
     # Open only the selected file. Don't let a demuxer resolve external references.
     stream = source.open("rb") if isinstance(source, Path) else nullcontext(source)
     with stream as media, av.open(media, options={"protocol_whitelist": "pipe"}) as reader:
         video = next((s for s in reader.streams.video if not s.disposition & s.disposition.attached_pic), None)
-        audio = next(iter(reader.streams.audio), None)
+        if audio_track is None:
+            audio = next(iter(reader.streams.audio), None)
+        else:
+            audio = next((s for s in reader.streams.audio if s.index == audio_track), None)
+            if audio is None:
+                raise ValueError(t("not_audio_track", index=audio_track))
+            for other in reader.streams:
+                if other not in (video, audio):
+                    other.discard = av.stream.Discard.all
         if video is None and audio is None:
             raise ValueError(t("preview_no_streams"))
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import cuda, diarize as diarization
 from . import models, subtitles
-from .audio import extract_audio
+from .audio import check_audio_track, extract_audio
 from .diarize import Diarizer
 from .i18n import t
 from .models import Sentence, Word
@@ -31,7 +31,7 @@ MAX_SAFE_PATH_CHARS = 210
 SOURCE_HASH_CHARS = 8
 
 
-def _source_hash(video: Path) -> str:
+def source_hash(video: Path) -> str:
     try:
         resolved = str(video.resolve())
     except (OSError, RuntimeError):
@@ -59,9 +59,11 @@ def _safe_out_stem(video: Path, out_dir: Path) -> str:
     return f"{prefix}_{digest}"
 
 
-def wav_path_for(video: Path, out_dir: Path) -> Path:
-    """The WAV `extract_video_audio` writes for `video`: `<safe_stem>-<hash of the resolved video path>.wav`."""
-    return out_dir / f"{_safe_out_stem(video, out_dir)}-{_source_hash(video)}.wav"
+def wav_path_for(video: Path, out_dir: Path, audio_track: int | None = None) -> Path:
+    """The WAV `extract_video_audio` writes for `video`: `<safe_stem>-<hash of the resolved video path>.wav`, with
+    `.a<N>` before the extension for a chosen audio track."""
+    track = "" if audio_track is None else f".a{audio_track}"
+    return out_dir / f"{_safe_out_stem(video, out_dir)}-{source_hash(video)}{track}.wav"
 
 
 @dataclass
@@ -139,6 +141,7 @@ def extract_video_audio(
     video: Path,
     out_dir: Path,
     on_stage: StageFn = lambda stage, fraction: None,
+    audio_track: int | None = None,
 ) -> Path:
     """Extracts 16 kHz mono WAV audio for `video` into `out_dir`, reusing a WAV that came from the same video.
 
@@ -152,11 +155,17 @@ def extract_video_audio(
     marker matches the current video; a missing or mismatched marker (the same path with changed content, a
     re-encoded video, a WAV left by an older engine) means the audio is extracted again and both files are
     overwritten.
+
+    With `audio_track` (a container stream index) only that stream is decoded, into its own WAV and marker.
     """
+    if audio_track is not None:
+        check_audio_track(video, audio_track)
     out_dir.mkdir(parents=True, exist_ok=True)
-    wav_path = wav_path_for(video, out_dir)
+    wav_path = wav_path_for(video, out_dir, audio_track)
     # Taken before extraction: a video modified while it is decoded then fails the check next time.
     identity = _source_identity(video)
+    if identity is not None and audio_track is not None:
+        identity["audio_track"] = audio_track
     if _wav_matches_source(wav_path, identity):
         on_stage("extracting_audio", 1.0)
         return wav_path
@@ -165,6 +174,8 @@ def extract_video_audio(
     extract_kwargs: dict = {}
     if "on_progress" in inspect.signature(extract_audio).parameters:
         extract_kwargs["on_progress"] = lambda f: on_stage("extracting_audio", f)
+    if audio_track is not None:
+        extract_kwargs["audio_track"] = audio_track
     tmp_path = out_dir / f"{wav_path.stem}.{os.getpid()}.tmp.wav"
     try:
         extracted = extract_audio(video, tmp_path, **extract_kwargs)
@@ -208,6 +219,7 @@ def run(
     num_speakers: int | None = None,
     diarizer_factory: DiarizerFactory | None = None,
     on_partial: PartialFn | None = None,
+    audio_track: int | None = None,
 ) -> PipelineResult:
     if num_speakers is not None and num_speakers < 1:
         raise ValueError(t("speakers_min"))
@@ -217,6 +229,8 @@ def run(
     if language and info is not None and info.languages is not None and language not in info.languages:
         raise ValueError(models.support_error(info, language))
 
+    if audio_track is not None:
+        check_audio_track(video, audio_track)
     # Strict offline mode: a missing model is reported before any work starts.
     if model:
         models.require_download(model)
@@ -225,7 +239,7 @@ def run(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_stem = _safe_out_stem(video, out_dir)
-    audio = extract_video_audio(video, out_dir, on_stage=on_stage)
+    audio = extract_video_audio(video, out_dir, on_stage=on_stage, audio_track=audio_track)
 
     # If a catalog model is not cached we download it here, so progress is reported
     # before transcription starts. Names outside the catalog are downloaded by faster-whisper.
@@ -252,7 +266,7 @@ def run(
 
     # Self-heal if an external cleaner removed the temp WAV while models were downloading/loading.
     if isinstance(audio, Path) and not audio.is_file() and video.is_file():
-        audio = extract_video_audio(video, out_dir, on_stage=on_stage)
+        audio = extract_video_audio(video, out_dir, on_stage=on_stage, audio_track=audio_track)
 
     on_stage("transcribing", 0.0)
     transcribe_kwargs: dict = {
@@ -288,7 +302,7 @@ def run(
         gc.collect()
         # Self-heal if an external cleaner removed the temp WAV during a long transcription run.
         if isinstance(audio, Path) and not audio.is_file() and video.is_file():
-            audio = extract_video_audio(video, out_dir, on_stage=on_stage)
+            audio = extract_video_audio(video, out_dir, on_stage=on_stage, audio_track=audio_track)
             on_stage("diarizing", None)
         diarizer = (diarizer_factory or diarization.create_diarizer)()
         diarize_kwargs: dict = {

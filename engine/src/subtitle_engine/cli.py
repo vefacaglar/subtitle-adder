@@ -7,6 +7,7 @@ Events:
   {"event": "partial", "language": "tr"|"?", "sentences": [...]}  (transcribe only: all lines so far, throttled)
   {"event": "result", "language": "tr", "duration": 12.3, "audio": "...", "outputs": [...], "sentences": [...]}
   {"event": "translation", "language": "es", "sentences": [...]}
+  {"event": "tracks", "audio": [...], "subtitles": [...]}
   {"event": "error", "message": "..."}
 """
 import argparse
@@ -40,6 +41,7 @@ def _extract_audio(args: argparse.Namespace) -> int:
         args.video.resolve(),
         args.out_dir.resolve(),
         on_stage=on_stage,
+        audio_track=args.audio_track,
     )
     if args.json:
         _emit({
@@ -58,7 +60,21 @@ def _extract_audio(args: argparse.Namespace) -> int:
 def _preview(args: argparse.Namespace) -> int:
     from .preview import make_preview
 
-    make_preview(sys.stdin.buffer if args.video == Path("-") else args.video, args.output)
+    source = sys.stdin.buffer if args.video == Path("-") else args.video
+    make_preview(source, args.output, audio_track=args.audio_track)
+    return 0
+
+
+def _tracks(args: argparse.Namespace) -> int:
+    from .tracks import list_tracks
+
+    audio, subtitle = list_tracks(args.video.resolve())
+    if args.json:
+        _emit({"event": "tracks", "audio": audio, "subtitles": subtitle})
+        return 0
+    for kind, rows in (("audio", audio), ("subtitle", subtitle)):
+        for row in rows:
+            print(f"{row['index']:>3}  {kind:<9}{row['codec']:<20}{row['language'] or '-':<6}{row['title'] or ''}")
     return 0
 
 
@@ -87,6 +103,8 @@ def _transcribe(args: argparse.Namespace) -> int:
         "diarize": args.diarize,
         "num_speakers": args.speakers,
     }
+    if args.audio_track is not None:
+        run_kwargs["audio_track"] = args.audio_track
     if args.json and "on_partial" in inspect.signature(pipeline.run).parameters:
         run_kwargs["on_partial"] = lambda partial, lang: _emit(
             {
@@ -258,22 +276,31 @@ def build_parser() -> argparse.ArgumentParser:
     # Same option after the subcommand; separate dest so a missing sub-level value cannot clobber the global one.
     lang_parent = argparse.ArgumentParser(add_help=False)
     lang_parent.add_argument("--lang", dest="sub_lang", default=None, metavar="tr|en", help=_LANG_HELP)
+    track_parent = argparse.ArgumentParser(add_help=False)
+    track_parent.add_argument(
+        "--audio-track", type=int, default=None, metavar="N", help="stream index of the audio track (see tracks)"
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s protocol {PROTOCOL_VERSION}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    ea = sub.add_parser("extract-audio", parents=[lang_parent], help="extract 16 kHz mono WAV audio from a video")
+    ea = sub.add_parser("extract-audio", parents=[lang_parent, track_parent], help="extract 16 kHz mono WAV audio from a video")
     ea.add_argument("video", type=Path)
     ea.add_argument("-o", "--out-dir", type=Path, default=Path("output"))
     ea.add_argument("--json", action="store_true", help="write a JSON event stream to stdout")
     ea.set_defaults(handler=_extract_audio)
 
-    preview = sub.add_parser("preview", parents=[lang_parent], help="create a local MP4 playback copy")
+    preview = sub.add_parser("preview", parents=[lang_parent, track_parent], help="create a local MP4 playback copy")
     preview.add_argument("video", type=Path, help="source file, or - for an open file on stdin")
     preview.add_argument("--output", type=Path, required=True)
     preview.add_argument("--json", action="store_true", help="report errors as JSON")
     preview.set_defaults(handler=_preview)
 
-    t = sub.add_parser("transcribe", parents=[lang_parent], help="generate subtitles from a video")
+    tk = sub.add_parser("tracks", parents=[lang_parent], help="list the audio and subtitle tracks of a file")
+    tk.add_argument("video", type=Path)
+    tk.add_argument("--json", action="store_true", help="write a single JSON line")
+    tk.set_defaults(handler=_tracks)
+
+    t = sub.add_parser("transcribe", parents=[lang_parent, track_parent], help="generate subtitles from a video")
     t.add_argument("video", type=Path)
     t.add_argument("-o", "--out-dir", type=Path, default=Path("output"))
     t.add_argument("-l", "--language", default=None, help="e.g. tr, en (auto-detected if omitted)")

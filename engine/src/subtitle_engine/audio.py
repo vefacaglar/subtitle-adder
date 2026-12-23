@@ -10,6 +10,7 @@ from pathlib import Path
 import av
 
 from .i18n import t
+from .tracks import open_media
 
 ProgressFn = Callable[[float], None]
 
@@ -151,16 +152,45 @@ def _extract_stream_to_wav(
     return frame_count
 
 
-def extract_audio(video: Path, out_wav: Path, on_progress: ProgressFn | None = None) -> Path:
+def _audio_stream(container, index: int):
+    stream = next((s for s in container.streams.audio if s.index == index), None)
+    if stream is None:
+        raise AudioExtractionError(t("not_audio_track", index=index))
+    return stream
+
+
+def check_audio_track(video: Path, index: int) -> None:
+    """Raises unless stream `index` of `video` is an audio stream (only the container header is read)."""
+    if not video.is_file():
+        raise AudioExtractionError(t("video_not_found", video=video))
+    try:
+        with open_media(video) as container:
+            _audio_stream(container, index)
+    except (av.FFmpegError, OSError) as exc:
+        raise AudioExtractionError(t("audio_read_failed", error=exc)) from exc
+
+
+def extract_audio(
+    video: Path, out_wav: Path, on_progress: ProgressFn | None = None, audio_track: int | None = None
+) -> Path:
+    """Writes the WAV of the best audio stream (falling back to the others), or of stream `audio_track` alone."""
     if not video.is_file():
         raise AudioExtractionError(t("video_not_found", video=video))
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with av.open(str(video)) as container:
-            if not container.streams.audio:
+        with av.open(str(video)) if audio_track is None else open_media(video) as container:
+            if audio_track is not None:
+                candidates = [_audio_stream(container, audio_track)]
+                if candidates[0].codec_context is None:
+                    raise AudioExtractionError(t("audio_read_failed", error="codec"))
+                for other in container.streams:
+                    if other.index != audio_track:
+                        other.discard = av.stream.Discard.all
+            elif not container.streams.audio:
                 raise AudioExtractionError(t("no_audio_track"))
-            best = container.streams.best("audio") or container.streams.audio[0]
-            candidates = [best, *[s for s in container.streams.audio if s != best]]
+            else:
+                best = container.streams.best("audio") or container.streams.audio[0]
+                candidates = [best, *[s for s in container.streams.audio if s != best]]
             last_err: av.FFmpegError | None = None
             for idx, stream in enumerate(candidates):
                 try:
