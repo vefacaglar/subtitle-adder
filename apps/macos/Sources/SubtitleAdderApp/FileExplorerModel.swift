@@ -153,6 +153,8 @@ final class FileExplorerModel {
     private(set) var folders: [ExplorerFolder] = []
     private(set) var files: [IndexedMediaFile] = []
     private(set) var isScanning = false
+    /// The folders below the current one are being searched.
+    private(set) var isSearchingSubfolders = false
     private(set) var availability: FolderAvailability = .available
     private(set) var totalIndexedFiles = 0
     private(set) var quickLocations: [QuickLocation] = []
@@ -176,6 +178,7 @@ final class FileExplorerModel {
     var searchQuery = "" {
         didSet {
             guard searchQuery != oldValue else { return }
+            restartSubtreeSearch()
             applyFilter(debounce: true)
         }
     }
@@ -200,6 +203,10 @@ final class FileExplorerModel {
     @ObservationIgnored private var scanGeneration = 0
     @ObservationIgnored private var filterTask: Task<Void, Never>?
     @ObservationIgnored private var filterGeneration = 0
+    /// What the search of the folders below found so far, for the current query and folder.
+    @ObservationIgnored private var subtreeMatches: [IndexedMediaFile] = []
+    @ObservationIgnored private var subtreeTask: Task<Void, Never>?
+    @ObservationIgnored private var subtreeGeneration = 0
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var changesTask: Task<Void, Never>?
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
@@ -291,6 +298,7 @@ final class FileExplorerModel {
             if !hasScanned {
                 currentFolder = launch.folder
                 followsVideo = launch.followsVideo
+                restartSubtreeSearch()
             }
         }
         totalIndexedFiles = await index.totalIndexedFiles
@@ -318,6 +326,7 @@ final class FileExplorerModel {
     /// Rescans the current folder (and re-reads the quick locations); the rows stay until the result is in.
     func refresh() async {
         Task { await refreshQuickLocations() }
+        restartSubtreeSearch()
         await rescanCurrent()
     }
 
@@ -413,6 +422,7 @@ final class FileExplorerModel {
             scanGeneration &+= 1
             isScanning = false
             availability = mounted
+            cancelSubtreeSearch()
             setListing(folders: [], files: [])
         } else if mounted == .available, availability == .volumeNotMounted {
             await runScan(folder, showCached: true, crawl: false)
@@ -521,15 +531,61 @@ final class FileExplorerModel {
     /// index replaces the task while it is waited for, so it keeps waiting until the task it just finished is still the
     /// current one.
     func waitForSearch() async {
-        while let task = filterTask {
-            await task.value
-            if filterTask == task { return }
+        while true {
+            let filter = filterTask, subtree = subtreeTask
+            await filter?.value
+            await subtree?.value
+            if filterTask == filter, subtreeTask == subtree { return }
         }
     }
 
-    private func assign(folders newFolders: [ExplorerFolder], files newFiles: [IndexedMediaFile]) {
+    private func assign(folders newFolders: [ExplorerFolder], files matched: [IndexedMediaFile]) {
+        var newFiles = matched
+        if !subtreeMatches.isEmpty, isSearching {
+            var seen = Set(matched.map { $0.fullPath.lowercased() })
+            newFiles += subtreeMatches.filter { seen.insert($0.fullPath.lowercased()).inserted }
+        }
         if folders != newFolders { folders = newFolders }
         if files != newFiles { files = newFiles }
+    }
+
+    // MARK: Search below the current folder
+
+    private func cancelSubtreeSearch() {
+        subtreeTask?.cancel()
+        subtreeTask = nil
+        subtreeGeneration &+= 1
+        subtreeMatches = []
+        isSearchingSubfolders = false
+    }
+
+    /// Starts over for the current query and folder; the walk runs off the main actor and touches no index.
+    private func restartSubtreeSearch() {
+        cancelSubtreeSearch()
+        let query = trimmedQuery
+        let folder = currentFolder
+        guard !query.isEmpty, isMounted(folder) else { return }
+        let generation = subtreeGeneration
+        let delay = services.searchDelay
+        isSearchingSubfolders = true
+        subtreeTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            let walk = Task.detached(priority: .utility) { [weak self] in
+                await SubtreeSearch.run(root: folder, query: query) { [weak self] batch in
+                    await self?.addSubtreeMatches(batch, generation: generation)
+                }
+            }
+            await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
+            guard let self, generation == subtreeGeneration else { return }
+            isSearchingSubfolders = false
+        }
+    }
+
+    private func addSubtreeMatches(_ batch: [IndexedMediaFile], generation: Int) {
+        guard generation == subtreeGeneration else { return }
+        subtreeMatches += batch
+        applyFilter(debounce: false)
     }
 
     // MARK: Index and volumes

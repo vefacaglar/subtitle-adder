@@ -133,7 +133,7 @@ struct FileExplorerSidebar: View {
 
     /// Centered text for a folder with nothing to list; the spinner in the footer covers a scan in progress.
     @ViewBuilder private var placeholder: some View {
-        if model.isEmpty, !model.isScanning {
+        if model.isEmpty, !model.isScanning, !model.isSearchingSubfolders {
             let content = placeholderContent
             ContentUnavailableView(content.text, systemImage: content.symbol)
                 .font(.callout)
@@ -154,7 +154,7 @@ struct FileExplorerSidebar: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            if model.isScanning {
+            if model.isScanning || model.isSearchingSubfolders {
                 ProgressView().controlSize(.small)
             }
             Text(model.statusSummary)
