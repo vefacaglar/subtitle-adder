@@ -8,7 +8,13 @@
 #                   If unset, ad-hoc signing (`-`); only runs on this machine.
 #   NOTARY_PROFILE  Profile name saved with `xcrun notarytool store-credentials`;
 #                   if set (and SIGN_IDENTITY is set), notarizes and staples.
-#   VERSION         Short version (default: 0.1.0)   BUILD_NUMBER (default: 1)
+#   NOTARY_KEY_PATH / NOTARY_KEY_ID / NOTARY_ISSUER
+#                   App Store Connect API key for notarytool, instead of NOTARY_PROFILE (used in CI).
+#   NOTARY_ALLOW_FAILURE=1
+#                   Warns and keeps the signed, unnotarized package if notarization or stapling fails.
+#   SIGN_STATUS_FILE
+#                   Writes the result to this file: adhoc | signed-unnotarized | signed-notarized.
+#   VERSION         Short version (default: the VERSION file at the repository root)   BUILD_NUMBER (default: 1)
 #   BUNDLE_ID       default: app.subtitleadder.mac
 #   MAKE_DMG=1      Also builds build/Subtitle Adder.dmg.
 #   SKIP_ENGINE_BUILD=1  Skips PyInstaller if build/engine-dist is already built.
@@ -22,24 +28,55 @@ APP="$BUILD/Subtitle Adder.app"
 CONTENTS="$APP/Contents"
 ENGINE_DIST="$BUILD/engine-dist/subtitle-engine"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 BUNDLE_ID="${BUNDLE_ID:-app.subtitleadder.mac}"
 ENTITLEMENTS="$ROOT/scripts/macos/engine.entitlements"
 
-log() { printf '\n==> %s\n' "$*"; }
+# CFBundleShortVersionString takes numbers only.
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Invalid version '$VERSION' (expected X.Y.Z)." >&2
+    exit 1
+fi
 
-# notarytool can return 0 even on an "Invalid" result; this reads the status and prints Apple's log on failure.
-notarize() {
-    local out id status
-    out="$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
-    id="$(plutil -extract id raw -o - - <<<"$out")"
-    status="$(plutil -extract status raw -o - - <<<"$out")"
-    if [ "$status" != "Accepted" ]; then
-        echo "Notarization failed ($status)." >&2
-        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+# Checked before the build, so a wrong setup does not cost one.
+NOTARY_ARGS=()
+if [ -n "${NOTARY_KEY_PATH:-}${NOTARY_KEY_ID:-}${NOTARY_ISSUER:-}" ]; then
+    if [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ] || [ ! -f "${NOTARY_KEY_PATH:-}" ]; then
+        echo "An API key needs NOTARY_KEY_PATH (an existing file), NOTARY_KEY_ID and NOTARY_ISSUER." >&2
         exit 1
     fi
+    NOTARY_ARGS=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+elif [ -n "${NOTARY_PROFILE:-}" ]; then
+    NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+fi
+if [ "${#NOTARY_ARGS[@]}" -gt 0 ] && [ "$SIGN_IDENTITY" = "-" ]; then
+    echo "Notarization requires SIGN_IDENTITY (Developer ID)." >&2
+    exit 1
+fi
+
+log() { printf '\n==> %s\n' "$*"; }
+
+# Notarizes $1 (the app's zip or the dmg) and staples the ticket to $2. notarytool can return 0 even on an "Invalid"
+# result, so the status is read from its output; Apple's log is printed on failure.
+notarize() {
+    local out id status
+    out="$(xcrun notarytool submit "$1" "${NOTARY_ARGS[@]}" --wait --output-format json)" || true
+    id="$(plutil -extract id raw -o - - <<<"$out" 2>/dev/null)" || id=""
+    status="$(plutil -extract status raw -o - - <<<"$out" 2>/dev/null)" || status=""
+    if [ "$status" != "Accepted" ]; then
+        echo "Notarization of $1 failed (${status:-no answer}). $out" >&2
+        if [ -n "$id" ]; then xcrun notarytool log "$id" "${NOTARY_ARGS[@]}" >&2 || true; fi
+        return 1
+    fi
+    xcrun stapler staple "$2"
+}
+
+# What to do when it did not work: stop, or go on with a signed but unnotarized package.
+notarization_failed() {
+    if [ "${NOTARY_ALLOW_FAILURE:-0}" != "1" ]; then exit 1; fi
+    echo "Warning: continuing with a signed, unnotarized package." >&2
+    SIGN_STATUS="signed-unnotarized"
 }
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -128,16 +165,12 @@ while IFS= read -r -d '' f; do
     esac
 done < <(find "$ENGINE_DIR" -type f -print0)
 
-if [ -n "${NOTARY_PROFILE:-}" ]; then
-    if [ "$SIGN_IDENTITY" = "-" ]; then
-        echo "NOTARY_PROFILE requires SIGN_IDENTITY (Developer ID)." >&2
-        exit 1
-    fi
+if [ "$SIGN_IDENTITY" = "-" ]; then SIGN_STATUS="adhoc"; else SIGN_STATUS="signed-unnotarized"; fi
+if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
     log "Notarization"
     ZIP="$BUILD/notarize.zip"
     ditto -c -k --keepParent "$APP" "$ZIP"
-    notarize "$ZIP"
-    xcrun stapler staple "$APP"
+    if notarize "$ZIP" "$APP"; then SIGN_STATUS="signed-notarized"; else notarization_failed; fi
     rm -f "$ZIP"
 fi
 
@@ -155,12 +188,13 @@ if [ "${MAKE_DMG:-0}" = "1" ]; then
         echo "Warning: an ad-hoc signed dmg is blocked by Gatekeeper on another Mac." >&2
     else
         codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG"
-        if [ -n "${NOTARY_PROFILE:-}" ]; then
-            notarize "$DMG"
-            xcrun stapler staple "$DMG"
+        # Not tried when the app itself was refused.
+        if [ "$SIGN_STATUS" = "signed-notarized" ]; then
+            notarize "$DMG" "$DMG" || notarization_failed
         fi
     fi
 fi
 
-log "Done: $APP"
+if [ -n "${SIGN_STATUS_FILE:-}" ]; then printf '%s\n' "$SIGN_STATUS" > "$SIGN_STATUS_FILE"; fi
+log "Done: $APP $VERSION ($SIGN_STATUS)"
 du -sh "$APP" "$ENGINE_DIR"
