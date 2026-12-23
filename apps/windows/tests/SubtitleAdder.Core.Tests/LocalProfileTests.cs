@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace SubtitleAdder.Core.Tests;
@@ -23,6 +24,16 @@ public sealed class LocalProfileTests : IDisposable
         catch (IOException)
         {
         }
+    }
+
+    /// <summary>Runs a test under a given language whatever the machine is set to, and restores it afterwards.</summary>
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly CultureInfo _before = CultureInfo.CurrentCulture;
+
+        public CultureScope(string name) => CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(name);
+
+        public void Dispose() => CultureInfo.CurrentCulture = _before;
     }
 
     [Fact]
@@ -508,6 +519,8 @@ public sealed class LocalProfileTests : IDisposable
     [Fact]
     public void CustomListsAndClearWatchHistory_WorkAndPreserveFavoritesAndRatings()
     {
+        // List names are compared by the rules of the user's language: "İ" and "i" are the same letter only in Turkish.
+        using var _ = new CultureScope("tr-TR");
         var v1 = Path.Combine(_tempDir, "Sezon_1_Bolum_01.mkv");
         var v2 = Path.Combine(_tempDir, "Sezon_2_Bolum_05.mkv");
         var v3 = Path.Combine(_tempDir, "Belgesel_Uzay.mp4");
