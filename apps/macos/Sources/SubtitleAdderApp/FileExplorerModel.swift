@@ -571,10 +571,11 @@ final class FileExplorerModel {
         subtreeTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            let walk = Task.detached(priority: .utility) { [weak self] in
-                await SubtreeSearch.run(root: folder, query: query) { [weak self] batch in
-                    await self?.addSubtreeMatches(batch, generation: generation)
-                }
+            let report: @Sendable ([IndexedMediaFile]) async -> Void = { [weak self] batch in
+                await self?.addSubtreeMatches(batch, generation: generation)
+            }
+            let walk = Task.detached(priority: .utility) {
+                await SubtreeSearch.run(root: folder, query: query, report: report)
             }
             await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
             guard let self, generation == subtreeGeneration else { return }

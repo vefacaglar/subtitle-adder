@@ -75,7 +75,8 @@ struct FileExplorerSidebar: View {
 
     private var searchField: some View {
         @Bindable var model = model
-        return TextField(L("Klasörde veya indekste ara…"), text: $model.searchQuery)
+        let prompt = model.searchesIndex ? L("Klasörde veya indekste ara…") : L("Klasörde ara…")
+        return TextField(prompt, text: $model.searchQuery)
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)
             .overlay(alignment: .trailing) {
