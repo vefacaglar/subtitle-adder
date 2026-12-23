@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import sys
 
 import pytest
 from conftest import require_symlinks, symlinks_supported
@@ -431,7 +432,8 @@ def test_delete_model_sweeps_shared_blobs_but_keeps_ones_other_repos_use(tmp_pat
     assert not repo.exists()
     assert not payload("only-base").exists()
     assert not payload("only-base").with_name(digest("only-base") + ".refs").exists()
-    assert payload("only-base").with_name(digest("only-base") + ".lock").exists()  # the lock file is not touched
+    if sys.platform != "win32":  # the engine never touches lock files; `filelock` itself removes them on Windows
+        assert payload("only-base").with_name(digest("only-base") + ".lock").exists()
     assert payload("common").is_file() and payload("only-small").is_file() and payload("vad").is_file()
     assert other.is_dir() and vad.is_dir()
     assert (other / "snapshots" / ("1" * 40) / "tokenizer.json").read_bytes() == b"x" * (2 * MIB)
