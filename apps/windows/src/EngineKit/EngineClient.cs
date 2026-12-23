@@ -279,21 +279,13 @@ public sealed class EngineClient : IEngineClient
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
         info.Environment["SUBTITLE_ENGINE_LANG"] = language.Code();
         info.Environment["SUBTITLE_ENGINE_OFFLINE"] = ResolvedOffline() ? "1" : "0";
-        if (ExternalLlmState.Shared.ResolveActiveUrl() is { } extUrl)
-        {
-            info.Environment["SUBTITLE_ENGINE_EXTERNAL_LLM_URL"] = extUrl;
-            info.Environment["SUBTITLE_ENGINE_EXTERNAL_LLM_MODEL"] = ExternalLlmState.Shared.ActiveModel ?? "";
-            if (ExternalLlmState.Shared.ActiveApiKey is { Length: > 0 } apiKey)
-                info.Environment["SUBTITLE_ENGINE_EXTERNAL_LLM_API_KEY"] = apiKey;
-            else
-                info.Environment.Remove("SUBTITLE_ENGINE_EXTERNAL_LLM_API_KEY");
-        }
-        else
-        {
-            info.Environment.Remove("SUBTITLE_ENGINE_EXTERNAL_LLM_URL");
-            info.Environment.Remove("SUBTITLE_ENGINE_EXTERNAL_LLM_MODEL");
-            info.Environment.Remove("SUBTITLE_ENGINE_EXTERNAL_LLM_API_KEY");
-        }
+        // The external server and its API key concern `translate` only; no other command gets them, inherited ones included.
+        var server = arguments[0] == "translate" ? ExternalLlmState.Shared.ResolveForLaunch() : null;
+        if (server is { ApiKeyUnreadable: true })
+            throw EngineException.Failed(EngineStrings.Get("Kayıtlı API anahtarı okunamadı. Ayarlar'dan anahtarı yeniden girip tekrar dene.", language));
+        SetOrRemove(info.Environment, "SUBTITLE_ENGINE_EXTERNAL_LLM_URL", server?.Url);
+        SetOrRemove(info.Environment, "SUBTITLE_ENGINE_EXTERNAL_LLM_MODEL", server?.Model);
+        SetOrRemove(info.Environment, "SUBTITLE_ENGINE_EXTERNAL_LLM_API_KEY", server is { ApiKey.Length: > 0 } ? server.ApiKey : null);
 
         // stderr goes to a file (drained continuously), so model download progress can't fill the pipe and hang the engine.
         var logPath = LogPathFactory();
@@ -317,6 +309,12 @@ public sealed class EngineClient : IEngineClient
         run.WriteInput(input);
         run.KillOn(cancellationToken);
         return run;
+    }
+
+    private static void SetOrRemove(IDictionary<string, string?> environment, string name, string? value)
+    {
+        if (value is null) environment.Remove(name);
+        else environment[name] = value;
     }
 
     /// <summary>

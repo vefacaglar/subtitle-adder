@@ -17,114 +17,147 @@ public sealed class OfflineState
     }
 }
 
+/// <summary>What one <c>translate</c> launch gets: the address (a <c>.local</c> name already resolved), model and key.</summary>
+internal sealed record ExternalLlmTarget(string Url, string Model, string ApiKey, bool ApiKeyUnreadable)
+{
+    public override string ToString() => $"{Url} {Model}";
+}
+
 /// <summary>
-/// Process-wide external LAN LLM server settings passed to the engine as <c>SUBTITLE_ENGINE_EXTERNAL_LLM_URL</c> and
-/// <c>SUBTITLE_ENGINE_EXTERNAL_LLM_MODEL</c> on each launch when enabled.
+/// Process-wide external LLM server settings (LAN server or cloud provider), passed to the engine as
+/// <c>SUBTITLE_ENGINE_EXTERNAL_LLM_*</c> on each <c>translate</c> launch when enabled. The key belongs to the address it
+/// was set with: another address drops it, so one provider's key never reaches another server.
 /// </summary>
 public sealed class ExternalLlmState
 {
     public static ExternalLlmState Shared { get; } = new();
 
-    private volatile bool _enabled;
-    private volatile string _url = "";
-    private volatile string _model = "";
-    private volatile string _apiKey = "";
+    private sealed record Settings(bool Enabled, string Url, string Model, string ApiKey, bool ApiKeyUnreadable);
+
+    private readonly Lock _lock = new();
+    private volatile Settings _settings = new(false, "", "", "", false);
     private volatile string? _cachedResolvedHostIp;
 
     public bool Enabled
     {
-        get => _enabled;
-        set => _enabled = value;
+        get => _settings.Enabled;
+        set
+        {
+            lock (_lock) _settings = _settings with { Enabled = value };
+        }
     }
 
+    /// <summary>Setting a different address forgets the key and the last found LAN address.</summary>
     public string Url
     {
-        get => _url;
+        get => _settings.Url;
         set
         {
             var next = value ?? "";
-            if (_url != next) _cachedResolvedHostIp = null;
-            _url = next;
+            lock (_lock)
+            {
+                if (_settings.Url == next) return;
+                _cachedResolvedHostIp = null;
+                _settings = _settings with { Url = next, ApiKey = "", ApiKeyUnreadable = false };
+            }
         }
     }
 
     public string Model
     {
-        get => _model;
-        set => _model = value ?? "";
+        get => _settings.Model;
+        set
+        {
+            lock (_lock) _settings = _settings with { Model = value ?? "" };
+        }
     }
 
     public string ApiKey
     {
-        get => _apiKey;
-        set => _apiKey = value ?? "";
+        get => _settings.ApiKey;
+        set
+        {
+            lock (_lock) _settings = _settings with { ApiKey = value ?? "", ApiKeyUnreadable = false };
+        }
     }
 
-    public string? ActiveUrl => _enabled && !string.IsNullOrWhiteSpace(_url) ? _url.Trim() : null;
+    public string? ActiveUrl => _settings is { Enabled: true } s && !string.IsNullOrWhiteSpace(s.Url) ? s.Url.Trim() : null;
 
-    public string? ActiveModel => _enabled && !string.IsNullOrWhiteSpace(_model) ? _model.Trim() : null;
+    public string? ActiveModel => _settings is { Enabled: true } s && !string.IsNullOrWhiteSpace(s.Model) ? s.Model.Trim() : null;
 
-    public string? ActiveApiKey => _enabled && !string.IsNullOrWhiteSpace(_apiKey) ? _apiKey.Trim() : null;
+    public string? ActiveApiKey => _settings is { Enabled: true } s && !string.IsNullOrWhiteSpace(s.ApiKey) ? s.ApiKey.Trim() : null;
 
     /// <summary>
-    /// Resolves <c>.local</c> mDNS hostnames (e.g. <c>mac-studio.local</c>) dynamically at launch time to their current
-    /// IPv4 address (falling back to fast LAN subnet port discovery when mesh routers like TP-Link Deco block mDNS) while
-    /// keeping the saved <see cref="Url"/> as the hostname so DHCP IP changes never break the connection.
+    /// Replaces everything in one step, so a launch never sees one server's address with another one's key.
+    /// <paramref name="apiKeyUnreadable"/>: the server needs a key and the stored one could not be read.
     /// </summary>
-    public string? ResolveActiveUrl()
+    public void Set(bool enabled, string url, string model, string apiKey, bool apiKeyUnreadable = false)
     {
-        if (ActiveUrl is not { } raw) return null;
-        var candidate = raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                        raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? raw
-            : "http://" + raw;
-        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri)) return raw;
-        var port = uri.IsDefaultPort ? 11434 : uri.Port;
-        if (uri.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        lock (_lock)
         {
-            try
-            {
-                var addresses = System.Net.Dns.GetHostAddresses(uri.Host);
-                var ipv4 = addresses.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
-                if (ipv4 is not null)
-                {
-                    _cachedResolvedHostIp = ipv4.ToString();
-                    var builder = new UriBuilder(uri) { Host = _cachedResolvedHostIp };
-                    return builder.Uri.ToString().TrimEnd('/');
-                }
-            }
-            catch (Exception)
-            {
-            }
-
-            if (_cachedResolvedHostIp is { Length: > 0 } cached && CanConnectTcp(cached, port, 250))
-            {
-                var builder = new UriBuilder(uri) { Host = cached };
-                return builder.Uri.ToString().TrimEnd('/');
-            }
-
-            if (DiscoverLanServerIpAsync(port).GetAwaiter().GetResult() is { } discovered)
-            {
-                _cachedResolvedHostIp = discovered;
-                var builder = new UriBuilder(uri) { Host = discovered };
-                return builder.Uri.ToString().TrimEnd('/');
-            }
+            if (_settings.Url != url) _cachedResolvedHostIp = null;
+            _settings = new Settings(enabled, url, model, apiKey, apiKeyUnreadable);
         }
-        return raw;
     }
 
-    public async Task<string?> DiscoverLanServerIpAsync(int port, CancellationToken cancellationToken = default)
+    /// <summary>The active server for a <c>translate</c> launch, read once; <c>null</c> when none is active.</summary>
+    internal ExternalLlmTarget? ResolveForLaunch()
+    {
+        var s = _settings;
+        if (!s.Enabled || string.IsNullOrWhiteSpace(s.Url)) return null;
+        var url = s.Url.Trim();
+        var key = s.ApiKey.Trim();
+        var candidate = url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                        url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? url
+            : "http://" + url;
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+            ResolveLocalHostAsync(uri, hasKey: key.Length > 0).GetAwaiter().GetResult() is { } ip)
+        {
+            url = ExternalLlmAddress.WithHost(uri, ip);
+        }
+        return new ExternalLlmTarget(url, s.Model.Trim(), key, s.ApiKeyUnreadable);
+    }
+
+    /// <summary>Name resolution and the subnet scan; replaceable by tests.</summary>
+    internal Func<string, CancellationToken, Task<System.Net.IPAddress[]>> ResolveHost { get; set; } =
+        System.Net.Dns.GetHostAddressesAsync;
+
+    internal Func<int, CancellationToken, Task<string?>> ScanSubnet { get; set; } = ScanSubnetAsync;
+
+    /// <summary>
+    /// Current IPv4 address of a <c>.local</c> mDNS host (e.g. <c>mac-studio.local</c>), so that DHCP changes never break
+    /// the saved address; <c>null</c> for any other host or when nothing was found. When the resolver fails (mesh routers
+    /// like TP-Link Deco block mDNS) the last found address and a scan of the local subnet are tried, but never with
+    /// <paramref name="hasKey"/>: whichever host answers on the port is unverified and must not receive an API key.
+    /// </summary>
+    public async Task<string?> ResolveLocalHostAsync(Uri uri, bool hasKey, CancellationToken cancellationToken = default)
+    {
+        if (!uri.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            var addresses = await ResolveHost(uri.Host, cancellationToken).ConfigureAwait(false);
+            if (addresses.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) is { } ipv4)
+                return _cachedResolvedHostIp = ipv4.ToString();
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+        if (hasKey) return null;
+
+        var port = uri.IsDefaultPort ? 11434 : uri.Port;
+        if (_cachedResolvedHostIp is { Length: > 0 } cached && CanConnectTcp(cached, port, 250)) return cached;
+        if (await ScanSubnet(port, cancellationToken).ConfigureAwait(false) is not { } found) return null;
+        return _cachedResolvedHostIp = found;
+    }
+
+    private static async Task<string?> ScanSubnetAsync(int port, CancellationToken cancellationToken)
     {
         var localIp = GetLocalLanIpv4();
         if (localIp is null) return null;
         var lastDot = localIp.LastIndexOf('.');
         if (lastDot <= 0) return null;
         var prefix = localIp[..(lastDot + 1)];
-
-        if (_cachedResolvedHostIp is { Length: > 0 } cached && CanConnectTcp(cached, port, 250))
-        {
-            return cached;
-        }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromMilliseconds(900));
@@ -145,7 +178,6 @@ public sealed class ExternalLlmState
             var winner = await finished.ConfigureAwait(false);
             if (winner is not null)
             {
-                _cachedResolvedHostIp = winner;
                 await cts.CancelAsync().ConfigureAwait(false);
                 return winner;
             }

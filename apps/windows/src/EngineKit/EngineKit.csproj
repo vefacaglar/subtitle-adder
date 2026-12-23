@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="EngineKit.Tests" />
+    <InternalsVisibleTo Include="SubtitleAdder.Core.Tests" />
   </ItemGroup>
 
 </Project>

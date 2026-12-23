@@ -381,20 +381,12 @@ public sealed partial class TranslationProviderManager : ObservableObject
     /// </summary>
     public void SyncToEngineState()
     {
-        var active = ActiveProvider;
-        if (active is not null && !string.IsNullOrWhiteSpace(active.BaseUrl))
+        lock (_lock)
         {
-            ExternalLlmState.Shared.Enabled = true;
-            ExternalLlmState.Shared.Url = active.BaseUrl.Trim();
-            ExternalLlmState.Shared.Model = active.Model.Trim();
-            ExternalLlmState.Shared.ApiKey = active.ApiKey.Trim();
-        }
-        else
-        {
-            ExternalLlmState.Shared.Enabled = false;
-            ExternalLlmState.Shared.Url = "";
-            ExternalLlmState.Shared.Model = "";
-            ExternalLlmState.Shared.ApiKey = "";
+            if (_providers.Find(p => p.Id == _activeProviderId) is { } active && !string.IsNullOrWhiteSpace(active.BaseUrl))
+                ExternalLlmState.Shared.Set(enabled: true, active.BaseUrl.Trim(), active.Model.Trim(), active.ApiKey.Trim());
+            else
+                ExternalLlmState.Shared.Set(enabled: false, url: "", model: "", apiKey: "");
         }
     }
 
@@ -423,6 +415,25 @@ public sealed partial class TranslationProviderManager : ObservableObject
             NotifyStateChanged();
         }
     }
+
+    /// <summary>
+    /// Models found by the LAN server test of the settings; they concern the LAN provider only, whichever one is active.
+    /// </summary>
+    internal void UpdateLanDiscoveredModels(IReadOnlyList<string> discoveredModels, string? selectedModel)
+    {
+        if (Providers.FirstOrDefault(IsLan) is { } lan) UpdateProviderDiscoveredModels(lan.Id, discoveredModels, selectedModel);
+    }
+
+    /// <summary>
+    /// The key for the LAN server at <paramref name="baseUrl"/> (normalized): the one saved with the LAN provider, if that
+    /// provider has the same address. Never the key of another provider.
+    /// </summary>
+    internal string LanServerKey(string baseUrl) =>
+        Providers.FirstOrDefault(p => IsLan(p) && string.Equals(
+            SubtitleViewModel.NormalizeExternalBaseUrl(p.BaseUrl), baseUrl, StringComparison.OrdinalIgnoreCase))?.ApiKey ?? "";
+
+    private static bool IsLan(TranslationProviderProfile provider) =>
+        string.Equals(provider.PresetId, "lan", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Returns true if <paramref name="url"/> belongs to a remote cloud provider endpoint (OpenCode Go, OpenRouter,
@@ -654,10 +665,6 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 viewModel.ActiveProviderModel = active.Model.Trim();
                 viewModel.ActiveProviderAsync = active.AsyncTranslation;
             }
-            ExternalLlmState.Shared.Enabled = true;
-            ExternalLlmState.Shared.Url = active.BaseUrl.Trim();
-            ExternalLlmState.Shared.Model = active.Model.Trim();
-            ExternalLlmState.Shared.ApiKey = active.ApiKey.Trim();
         }
         else
         {
@@ -665,9 +672,9 @@ public sealed partial class TranslationProviderManager : ObservableObject
             viewModel.ActiveProviderModel = null;
             viewModel.ActiveProviderAsync = false;
             viewModel.ExternalLlmEnabled = false;
-            ExternalLlmState.Shared.Enabled = false;
-            ExternalLlmState.Shared.ApiKey = "";
         }
+        // The view model's setters wrote their own values into the shared state.
+        SyncToEngineState();
     }
 
     /// <summary>
@@ -757,25 +764,15 @@ public sealed partial class TranslationProviderManager : ObservableObject
         {
             var resolvedUrl = rawUrl;
             var hostLabel = uri.Host;
-            if (uri.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            var hasKey = !string.IsNullOrWhiteSpace(apiKey);
+            if (await ExternalLlmState.Shared.ResolveLocalHostAsync(uri, hasKey, cancellationToken).ConfigureAwait(true) is { } resolvedIp)
             {
-                var port = uri.IsDefaultPort ? 11434 : uri.Port;
-                string? resolvedIp = null;
-                try
-                {
-                    var addresses = await System.Net.Dns.GetHostAddressesAsync(uri.Host, cancellationToken).ConfigureAwait(true);
-                    resolvedIp = addresses.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.ToString();
-                }
-                catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                }
-                resolvedIp ??= await ExternalLlmState.Shared.DiscoverLanServerIpAsync(port, cancellationToken).ConfigureAwait(true);
-                if (resolvedIp is not null)
-                {
-                    hostLabel = $"{uri.Host} → {resolvedIp}";
-                    var builder = new UriBuilder(uri) { Host = resolvedIp };
-                    resolvedUrl = builder.Uri.ToString().TrimEnd('/');
-                }
+                hostLabel = $"{uri.Host} → {resolvedIp}";
+                resolvedUrl = ExternalLlmAddress.WithHost(uri, resolvedIp);
+            }
+            if (hasKey && !ExternalLlmAddress.KeyTransportAllowed(resolvedUrl))
+            {
+                return (false, InsecureKeyMessage, preset.SuggestedModels);
             }
 
             var sw = Stopwatch.StartNew();
@@ -806,7 +803,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    lastError = ex.Message;
+                    lastError = RedactKey(ex.Message, apiKey);
                 }
             }
 
@@ -851,7 +848,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    lastError = ex.Message;
+                    lastError = RedactKey(ex.Message, apiKey);
                 }
             }
 
@@ -875,6 +872,20 @@ public sealed partial class TranslationProviderManager : ObservableObject
         }
     }
 
+    /// <summary>The engine's own message for the same refusal (<c>external_llm_key_insecure</c>).</summary>
+    internal static string InsecureKeyMessage =>
+        L("API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin.");
+
+    private static string RedactKey(string text, string? apiKey)
+    {
+        var key = (apiKey ?? "").Trim();
+        return key.Length == 0 ? text : text.Replace(key, "[redacted]", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Refuses a key that would travel over plain http to a host outside the local network. A redirect never carries the key
+    /// on: <see cref="HttpClient"/> drops the <c>Authorization</c> header when it follows one.
+    /// </summary>
     private HttpRequestMessage CreateRequest(HttpMethod method, string url, string? apiKey)
     {
         var req = new HttpRequestMessage(method, url);
@@ -885,6 +896,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         var trimmedKey = (apiKey ?? "").Trim();
         if (trimmedKey.Length > 0)
         {
+            if (!ExternalLlmAddress.KeyTransportAllowed(url)) throw new InvalidOperationException(InsecureKeyMessage);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmedKey);
         }
         return req;
@@ -906,8 +918,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         }
         catch (JsonException) { }
         catch (IOException) { }
-        if (!string.IsNullOrEmpty(apiKey)) detail = detail.Replace(apiKey, "[redacted]", StringComparison.Ordinal);
-        detail = detail.Replace('\r', ' ').Replace('\n', ' ');
+        detail = RedactKey(detail, apiKey).Replace('\r', ' ').Replace('\n', ' ');
         return detail[..Math.Min(detail.Length, 1000)];
     }
 

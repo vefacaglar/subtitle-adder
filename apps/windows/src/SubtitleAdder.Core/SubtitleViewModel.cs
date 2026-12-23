@@ -687,42 +687,33 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         {
             var resolvedBaseUrl = baseUrl;
             var resolvedHostLabel = "";
+            // Only the LAN provider's own key: the active provider may be a cloud one, whose key is none of this server's business.
+            var apiKey = TranslationProviderManager.Shared.LanServerKey(baseUrl);
             if (Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
             {
                 resolvedHostLabel = uri.Host;
-                var port = uri.IsDefaultPort ? 11434 : uri.Port;
-                string? resolvedIp = null;
-                if (uri.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+                if (await ExternalLlmState.Shared.ResolveLocalHostAsync(uri, apiKey.Length > 0, cancellationToken).ConfigureAwait(true) is { } resolvedIp)
                 {
-                    try
-                    {
-                        var addresses = await System.Net.Dns.GetHostAddressesAsync(uri.Host, cancellationToken).ConfigureAwait(true);
-                        resolvedIp = addresses.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.ToString();
-                    }
-                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                    {
-                    }
-                    resolvedIp ??= await ExternalLlmState.Shared.DiscoverLanServerIpAsync(port, cancellationToken).ConfigureAwait(true);
-                    if (resolvedIp is not null)
-                    {
-                        resolvedHostLabel = $"{uri.Host} → {resolvedIp}";
-                        var builder = new UriBuilder(uri) { Host = resolvedIp };
-                        resolvedBaseUrl = builder.Uri.ToString().TrimEnd('/');
-                    }
+                    resolvedHostLabel = $"{uri.Host} → {resolvedIp}";
+                    resolvedBaseUrl = ExternalLlmAddress.WithHost(uri, resolvedIp);
                 }
+            }
+            if (apiKey.Length > 0 && !ExternalLlmAddress.KeyTransportAllowed(resolvedBaseUrl))
+            {
+                ExternalLlmModels = [];
+                return (false, TranslationProviderManager.InsecureKeyMessage);
             }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var discovered = new List<string>();
             Exception? lastError = null;
             var reachable = false;
-            var apiKey = ExternalLlmState.Shared.ActiveApiKey;
             foreach (var endpoint in new[] { $"{resolvedBaseUrl}/api/tags", $"{resolvedBaseUrl}/v1/models", $"{resolvedBaseUrl}/models" })
             {
                 try
                 {
                     using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, endpoint);
-                    if (!string.IsNullOrWhiteSpace(apiKey))
+                    if (apiKey.Length > 0)
                     {
                         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
                     }
@@ -744,9 +735,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             {
                 ExternalLlmModel = discovered[0];
             }
-            if (discovered.Count > 0 && TranslationProviderManager.Shared.ActiveProvider is { } activeProvider)
+            if (discovered.Count > 0)
             {
-                TranslationProviderManager.Shared.UpdateProviderDiscoveredModels(activeProvider.Id, discovered, _externalLlmModel);
+                TranslationProviderManager.Shared.UpdateLanDiscoveredModels(discovered, _externalLlmModel);
             }
             if (!reachable)
             {

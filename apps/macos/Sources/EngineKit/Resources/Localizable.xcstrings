@@ -129,6 +129,22 @@
         }
       }
     },
+    "Kayıtlı API anahtarı okunamadı. Ayarlar'dan anahtarı yeniden girip tekrar dene.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayıtlı API anahtarı okunamadı. Ayarlar'dan anahtarı yeniden girip tekrar dene."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read the saved API key. Enter it again in Settings and retry."
+          }
+        }
+      }
+    },
     "API anahtarı geçersiz veya yetkisiz (HTTP %lld).": {
       "localizations": {
         "tr": {
