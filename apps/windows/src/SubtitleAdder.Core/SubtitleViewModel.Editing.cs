@@ -171,13 +171,24 @@ public sealed partial class SubtitleViewModel
     /// <summary>Assigns an unused speaker index to the line ("Yeni konuşmacı").</summary>
     public void AssignNewSpeaker(Guid uid) => SetSpeaker(_sentences.NextNewSpeaker(), uid);
 
+    /// <summary>Deletes every selected line as one undo step and selects the line that follows the first deleted one.</summary>
     public void DeleteSelected()
     {
         using var group = UndoStack.BeginGroup();
         CommitDraft();
-        if (_selection is not { } uid || _sentences.IndexOfUid(uid) is not { } index) return;
-        if (!Commit(K("Satırı Sil"), list => list.DeleteSentence(index))) return;
-        Selection = _sentences.Count == 0 ? null : _sentences[Math.Min(index, _sentences.Count - 1)].Uid;
+        var targets = new HashSet<Guid>(_selectedUids);
+        if (_selection is { } active) targets.Add(active);
+        var count = _sentences.Count(s => targets.Contains(s.Uid));
+        if (count == 0) return;
+        var first = _sentences.TakeWhile(s => !targets.Contains(s.Uid)).Count();
+        var deleted = Commit(count > 1 ? K("Satırları Sil") : K("Satırı Sil"), list =>
+        {
+            list.RemoveAll(s => targets.Contains(s.Uid));
+            list.Renumber();
+            return true;
+        });
+        if (!deleted) return;
+        Selection = _sentences.Count == 0 ? null : _sentences[Math.Min(first, _sentences.Count - 1)].Uid;
     }
 
     public bool CanSplitSelected(double time) =>

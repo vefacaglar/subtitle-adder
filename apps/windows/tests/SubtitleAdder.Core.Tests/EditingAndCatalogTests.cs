@@ -96,6 +96,55 @@ public class EditingTests
     }
 
     [Fact]
+    public async Task DeleteRemovesEverySelectedLineAsOneUndoStep()
+    {
+        using var language = new LanguageScope(UILanguage.Tr);
+        var (vm, engine, _) = Make.ViewModel();
+        using var lifetime = vm;
+        vm.Language = "en";
+        vm.TranslationTarget = "tr";
+        vm.Sentences = Enumerable.Range(1, 6).Select(i => new Sentence(i, i, i + 1, $"Line {i}")).ToList();
+        vm.Translate();
+        engine.Finish(new EngineEvent.Translation("tr", [.. vm.Sentences.Select(s => s with { Text = $"Satır {s.Id}" })]));
+        await vm.CurrentJob;
+        var before = vm.Sentences.ToList();
+
+        // The active line is the last one clicked, not the first one of the selection.
+        vm.SetSelectedLines([before[1].Uid, before[2].Uid, before[4].Uid], before[4].Uid);
+        vm.UpdateDraft("typed", before[4].Uid);
+        vm.DeleteSelected();
+
+        Assert.Equal(["Line 1", "Line 4", "Line 6"], vm.Sentences.Select(s => s.Text));
+        Assert.Equal([1, 2, 3], vm.Sentences.Select(s => s.Id));
+        Assert.Equal(3, vm.Translations.Count);
+        Assert.Equal(before[3].Uid, vm.Selection);
+        Assert.Equal(before[3].Uid, Assert.Single(vm.SelectedUids));
+        Assert.Equal("Satırları Sil İşlemini Geri Al", vm.UndoTitle);
+
+        vm.Undo();
+        Assert.Equal(before.Select(s => (s.Uid, s.Id, s.Text)), vm.Sentences.Select(s => (s.Uid, s.Id, s.Text)));
+        Assert.Equal(Enumerable.Range(1, 6).Select(i => $"Satır {i}"), vm.ExportSentences(true).Select(s => s.Text));
+        Assert.False(vm.CanUndo);
+        vm.Redo();
+        Assert.Equal(["Line 1", "Line 4", "Line 6"], vm.Sentences.Select(s => s.Text));
+    }
+
+    [Fact]
+    public void DeletingAllLinesLeavesNothingSelected()
+    {
+        var vm = MakeModel();
+        vm.SetSelectedLines(vm.Sentences.Select(s => s.Uid).ToList());
+        vm.DeleteSelected();
+        Assert.Empty(vm.Sentences);
+        Assert.Null(vm.Selection);
+        Assert.Empty(vm.SelectedUids);
+        vm.DeleteSelected();   // nothing selected: no second undo record
+        vm.Undo();
+        Assert.Equal(3, vm.Sentences.Count);
+        Assert.False(vm.CanUndo);
+    }
+
+    [Fact]
     public void SetSelectedTimeAndSplitAvailability()
     {
         var vm = MakeModel();
