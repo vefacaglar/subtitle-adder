@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-old]
   pull_request:
   workflow_dispatch:
 
@@ -29,7 +29,14 @@ jobs:
           cache-dependency-glob: engine/uv.lock
       - run: uv sync --locked --no-group cuda
       # Slow tests download real models; they are excluded by default (pyproject addopts).
-      - run: uv run --no-group cuda pytest -q
+      - name: pytest
+        shell: bash
+        run: |
+          uv run --no-group cuda pytest -q 2>&1 | tee test.log || {
+            # Surface failing tests as annotations on the run summary.
+            grep -E "^(FAILED|ERROR) " test.log | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
   macos-app:
     name: macOS app
