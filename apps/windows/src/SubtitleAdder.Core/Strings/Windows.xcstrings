@@ -407,6 +407,22 @@
         }
       }
     },
+    "Altyazı ve çeviri": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subtitles and Translation"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altyazı ve çeviri"
+          }
+        }
+      }
+    },
     "Altyazıyı kaydet": {
       "localizations": {
         "en": {
