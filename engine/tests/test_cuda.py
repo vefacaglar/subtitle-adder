@@ -1,9 +1,14 @@
 """Tests for automatic CUDA runtime discovery and wheel extraction."""
 import hashlib
 import io
+import os
 import re
+import sys
+import time
 import zipfile
 from pathlib import Path
+
+import pytest
 
 from subtitle_engine import cuda, llama, models, translate
 from subtitle_engine.models import Sentence
@@ -101,3 +106,70 @@ def test_translator_falls_back_to_cpu_on_cuda_library_error(monkeypatch):
 
     assert loads == ["cuda", "cpu"]
     assert out[0].text == "hola"
+
+
+_REAL_NEEDS_CUDA_DOWNLOAD = cuda.needs_cuda_download  # conftest stubs it for every test
+
+
+def test_stale_temps_of_killed_downloads_are_removed_and_live_ones_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv(cuda.CUDA_DIR_ENV_VAR, str(tmp_path))
+    monkeypatch.setattr(cuda, "sys", type("FakeSys", (), {"platform": "win32"})())
+    monkeypatch.setattr(cuda, "has_nvidia_gpu", lambda: False)
+    lib_dir = tmp_path / "nvidia" / "cublas" / "bin"
+    lib_dir.mkdir(parents=True)
+    stale = [tmp_path / ".cublas.whl.tmp", tmp_path / ".cudnn.123.whl.tmp", lib_dir / "cublas64_12.dll.123.part"]
+    kept = [tmp_path / ".cublas.456.whl.tmp", lib_dir / "cublas64_12.dll.456.part",
+            tmp_path / ".other.123.whl.tmp", lib_dir / "cublas64_12.dll"]
+    for path in stale + kept:
+        path.write_bytes(b"x")
+    old = time.time() - cuda._STALE_AFTER - 60
+    for path in stale + kept[2:]:
+        os.utime(path, (old, old))
+
+    assert _REAL_NEEDS_CUDA_DOWNLOAD() is False
+
+    assert [p for p in stale if p.exists()] == []
+    assert all(p.exists() for p in kept)
+
+
+def test_download_temp_is_private_to_the_process(monkeypatch, tmp_path):
+    monkeypatch.setenv(cuda.CUDA_DIR_ENV_VAR, str(tmp_path))
+    monkeypatch.setattr(cuda, "sys", type("FakeSys", (), {"platform": "win32", "stderr": sys.stderr, "path": []})())
+    monkeypatch.setitem(cuda._CUDA_WHEELS, "win32", (cuda._CudaWheel("cublas", "https://example.invalid/w", "0" * 64, 3),))
+    monkeypatch.setattr(cuda, "needs_cuda_download", lambda: True)
+    seen: list[str] = []
+
+    class Response(io.BytesIO):
+        def read(self, size=-1):
+            seen.extend(p.name for p in tmp_path.glob(".*.tmp"))
+            return super().read(size)
+
+    monkeypatch.setattr(cuda.urllib.request, "urlopen", lambda url, timeout=60: Response(b"bad"))
+
+    assert cuda.ensure_cuda() is False  # the checksum does not match
+    assert set(seen) == {f".cublas.{os.getpid()}.whl.tmp"}
+    assert list(tmp_path.glob(".*")) == []
+
+
+def test_an_interrupted_extraction_leaves_no_library(monkeypatch, tmp_path):
+    monkeypatch.setattr(cuda, "sys", type("FakeSys", (), {"platform": "win32"})())
+    whl = tmp_path / "w.whl"
+    with zipfile.ZipFile(whl, "w") as zf:
+        zf.writestr("nvidia/cudnn/bin/cudnn64_9.dll", b"main")
+        zf.writestr("nvidia/cudnn/bin/cudnn_ops64_9.dll", b"ops")
+    real_replace = os.replace
+    renamed: list[str] = []
+
+    def die_at_the_probed_library(source, target):
+        if os.path.basename(target) == "cudnn64_9.dll":
+            raise KeyboardInterrupt
+        renamed.append(os.path.basename(target))
+        real_replace(source, target)
+
+    monkeypatch.setattr(cuda.os, "replace", die_at_the_probed_library)
+
+    with pytest.raises(KeyboardInterrupt):
+        cuda._extract_wheel_libs(whl, tmp_path / "cache")
+
+    assert renamed == ["cudnn_ops64_9.dll"]
+    assert [p.name for p in (tmp_path / "cache" / "nvidia" / "cudnn" / "bin").iterdir()] == ["cudnn_ops64_9.dll"]

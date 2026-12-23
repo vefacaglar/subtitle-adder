@@ -9,6 +9,7 @@ use (`%LOCALAPPDATA%\\SubtitleAdder\\cuda` on Windows, `~/.cache/subtitle-adder/
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 import sys
 import sysconfig
@@ -26,6 +27,8 @@ _LINUX_LIBS = ("libcublasLt.so.12", "libcublas.so.12", "libcudnn.so.9")
 CUDA_DIR_ENV_VAR = "SUBTITLE_ENGINE_CUDA_DIR"
 _PROGRESS_INTERVAL = 0.1
 _CHUNK_SIZE = 256 * 1024
+# Temp files of another process older than this belong to a killed download; a live one keeps writing to them.
+_STALE_AFTER = 10 * 60
 
 
 @dataclass(frozen=True)
@@ -175,30 +178,64 @@ def needs_cuda_download() -> bool:
     """True when an NVIDIA GPU is present on Windows/Linux, CUDA runtime libraries are missing, and not offline."""
     from . import models
 
+    # Checked on every GPU-capable run, so what a killed download left behind is reclaimed even after a later one.
+    if sys.platform in _CUDA_WHEELS:
+        _sweep_stale_temps(cuda_cache_dir(), _CUDA_WHEELS[sys.platform])
     if models.offline_requested():
         return False
     return sys.platform in _CUDA_WHEELS and has_nvidia_gpu() and not cuda_usable()
 
 
+def _sweep_stale_temps(cache_root: Path, wheels: tuple[_CudaWheel, ...]) -> None:
+    """Removes stale wheel downloads and half-extracted libraries of killed processes; nothing else is touched."""
+    subdirs = "|".join(re.escape(w.subdir) for w in wheels)
+    # `.<subdir>.<pid>.whl.tmp`, or the name without a pid that earlier versions used.
+    wheel_temp = re.compile(rf"\.(?:{subdirs})(?:\.\d+)?\.whl\.tmp")
+    leftovers = [p for p in cache_root.glob(".*.whl.tmp") if wheel_temp.fullmatch(p.name)]
+    leftovers += cache_root.glob("nvidia/*/*/*.part")
+    for path in leftovers:
+        try:
+            if time.time() - path.stat().st_mtime >= _STALE_AFTER:
+                path.unlink()
+        except OSError:
+            pass  # already gone, or still open in another process
+
+
 def _wheel_installed(cache_root: Path, wheel: _CudaWheel) -> bool:
     sub = "bin" if sys.platform == "win32" else "lib"
     lib_dir = cache_root / "nvidia" / wheel.subdir / sub
-    return lib_dir.is_dir() and any(lib_dir.iterdir())
+    return lib_dir.is_dir() and any(p.suffix != ".part" for p in lib_dir.iterdir())
 
 
 def _extract_wheel_libs(whl_path: Path, cache_root: Path) -> None:
+    """Extracts to per-process temp files and renames them into place, the probed libraries last: another process
+    never sees a truncated library, and an interrupted extraction does not look usable."""
     sub = "bin" if sys.platform == "win32" else "lib"
-    with zipfile.ZipFile(whl_path) as zf:
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            parts = Path(member.filename).parts
-            # Match nvidia/<pkg>/bin/*.dll on Windows or nvidia/<pkg>/lib/*.so* on Linux.
-            if len(parts) >= 4 and parts[0] == "nvidia" and parts[2] == sub:
-                target = cache_root.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(member) as src, open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+    staged: list[tuple[Path, Path]] = []
+    try:
+        with zipfile.ZipFile(whl_path) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                parts = Path(member.filename).parts
+                # Match nvidia/<pkg>/bin/*.dll on Windows or nvidia/<pkg>/lib/*.so* on Linux.
+                if len(parts) >= 4 and parts[0] == "nvidia" and parts[2] == sub:
+                    target = cache_root.joinpath(*parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    part = target.with_name(f"{target.name}.{os.getpid()}.part")
+                    staged.append((part, target))
+                    with zf.open(member) as src, open(part, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        for part, target in sorted(staged, key=lambda pair: pair[1].name in _WINDOWS_LIBS + _LINUX_LIBS):
+            try:
+                os.replace(part, target)
+            except PermissionError:
+                # Windows: another engine already installed this library and has it loaded.
+                if not (target.is_file() and target.stat().st_size == part.stat().st_size):
+                    raise
+    finally:
+        for part, _ in staged:
+            part.unlink(missing_ok=True)
 
 
 def ensure_cuda(on_progress: Callable[[float], None] | None = None) -> bool:
@@ -232,7 +269,7 @@ def ensure_cuda(on_progress: Callable[[float], None] | None = None) -> bool:
     try:
         cache_root.mkdir(parents=True, exist_ok=True)
         for wheel in missing:
-            tmp_whl = cache_root / f".{wheel.subdir}.whl.tmp"
+            tmp_whl = cache_root / f".{wheel.subdir}.{os.getpid()}.whl.tmp"
             try:
                 digest = hashlib.sha256()
                 with urllib.request.urlopen(wheel.url, timeout=60) as resp, open(tmp_whl, "wb") as out:
