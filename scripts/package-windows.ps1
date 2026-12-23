@@ -20,7 +20,8 @@ Environment variables:
 Reuses build\engine-dist\subtitle-engine if it is already built (like SKIP_ENGINE_BUILD=1 on macOS).
 
 .PARAMETER SmokeTest
-Launches SubtitleAdder.exe briefly to verify startup.
+Launches SubtitleAdder.exe briefly to verify startup, with a throwaway data folder: it never opens the profiles and
+settings of whoever runs it, and does not register this build for their file types.
 
 .PARAMETER Zip
 Also writes build\SubtitleAdder-<version>-win-x64.zip.
@@ -188,9 +189,15 @@ dotnet build $LocateCheck -c Release -o $locateOut -nologo -v quiet
 & (Join-Path $locateOut 'LocateCheck.exe') $AppDir
 # Optional startup smoke test: launches the app for 8 seconds when -SmokeTest is given.
 if ($SmokeTest -and -not $env:GITHUB_ACTIONS) {
-    $app = Start-Process (Join-Path $AppDir 'SubtitleAdder.exe') -PassThru
+    $smokeData = Join-Path $Build 'smoke-data'
+    New-Item -ItemType Directory -Force $smokeData | Out-Null
+    # At startup the app registers its own path for media files in HKCU; a test run must not claim them for build\.
+    Set-Content (Join-Path $smokeData 'settings.json') '{ "fileAssociationsDisabled": true }'
+    $app = Start-Process (Join-Path $AppDir 'SubtitleAdder.exe') -PassThru -Environment @{ SUBTITLE_ADDER_DATA_DIR = $smokeData }
     if ($app.WaitForExit(8000)) { throw "SubtitleAdder.exe exited at startup (code $($app.ExitCode))." }
     $app.Kill($true)
+    $app.WaitForExit()
+    Remove-Item $smokeData -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host 'App starts.'
 }
 
