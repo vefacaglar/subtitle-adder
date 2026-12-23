@@ -11,18 +11,26 @@ extension SubtitleViewModel {
 
     /// Another video is on screen (or none): lists its tracks and, when it has no lines, chooses a subtitle track.
     func showTracks(of video: URL?) {
+        // Another window showing the same video changes nothing.
+        if let video, video == media.video, media.tracks != nil { return }
         media.tracksTask?.cancel()
         media.tracksTask = nil
         stopPictures()
         media.tracks = nil
         media.notice = nil
         media.video = video
+        // Lines of a read that stopped half-way (and were kept because the user changed them) are not all of the track.
+        if let video, foreground.video == video, foreground.embeddedTrack != nil, !foreground.embeddedComplete,
+           media.read == nil {
+            media.notice = .key("Videodaki altyazının yalnızca bir kısmı yüklendi. Parçayı yeniden seç.")
+        }
         guard let video, let engine = catalog.engine else { return }
         media.tracksTask = Task { [weak self] in
             // A file whose streams can't be listed plays as before, without a track menu.
             guard let tracks = try? await engine.tracks(of: video) else { return }
             guard let self, !Task.isCancelled, media.video == video else { return }
             media.tracks = tracks
+            media.knownAudio[Self.sessionKey(video)] = tracks.audio
             chooseSubtitlesAutomatically()
         }
     }
@@ -31,10 +39,21 @@ extension SubtitleViewModel {
 
     func audioChoice(for video: URL) -> AudioChoice? { media.audioChoices[Self.sessionKey(video)] }
 
-    /// The `--audio-track` a transcription of `video` passes: only a chosen track that isn't the default one.
+    /// The `--audio-track` a transcription of `video` passes: the chosen track, else the one the player plays when the
+    /// file has several. Left to the engine only when that isn't known: its own pick (FFmpeg's "best" stream) need not
+    /// be the one that is heard.
     func transcriptionAudioTrack(for video: URL) -> Int? {
-        guard let choice = audioChoice(for: video), !choice.isDefault else { return nil }
-        return choice.stream
+        if let choice = audioChoice(for: video) { return choice.stream }
+        let key = Self.sessionKey(video)
+        guard let audio = media.knownAudio[key], audio.count > 1, let position = media.playingAudio[key],
+              audio.indices.contains(position)
+        else { return nil }
+        return audio[position].index
+    }
+
+    /// The player reports which of `video`'s audio tracks (by position) it plays.
+    func playerPlaysAudio(position: Int, of video: URL) {
+        media.playingAudio[Self.sessionKey(video)] = position
     }
 
     /// The user picked an audio track of the video on screen; returns what the player has to switch to.
@@ -43,8 +62,7 @@ extension SubtitleViewModel {
         guard let video, let audio = media.tracks?.audio,
               let position = audio.firstIndex(where: { $0.index == stream })
         else { return nil }
-        let standard = audio.firstIndex(where: \.isDefault) ?? 0
-        let choice = AudioChoice(stream: stream, position: position, count: audio.count, isDefault: position == standard)
+        let choice = AudioChoice(stream: stream, position: position, count: audio.count)
         media.notice = nil
         media.audioChoices[Self.sessionKey(video)] = choice
         return choice
@@ -79,6 +97,7 @@ extension SubtitleViewModel {
         media.notice = nil
         let session = foreground
         if info.isPicture {
+            guard media.pictureTrack != stream else { return }
             commitDraft()
             stopEmbeddedRead()
             dropEmbeddedLines(of: session)
@@ -216,6 +235,8 @@ extension SubtitleViewModel {
             : session.revision == read.revision && takesSnapshots(session)
         guard !busy, mayFill, !typing else {
             media.read = nil
+            // Part of a track that nobody changed must not stay as if it were all of it.
+            if busy, read.applied, !session.embeddedComplete { dropEmbeddedLines(of: session) }
             if !busy, read.applied, session.embeddedTrack == read.track {
                 media.notice = .key("Videodaki altyazının yalnızca bir kısmı yüklendi: okunurken altyazı değişti. Parçayı yeniden seç.")
             } else if !busy, !read.applied, !read.automatic {
@@ -230,7 +251,6 @@ extension SubtitleViewModel {
         } else {
             undoManager?.removeAllActions()
             session.load(embeddedTrack: read.track, lines: lines, complete: complete, language: trackLanguage(read.track))
-            reconcileTranslationTarget()
             read.applied = true
             media.read = read
         }
@@ -268,7 +288,15 @@ extension SubtitleViewModel {
     /// still what it was when the track was chosen.
     private func replaceLines(with lines: [Sentence], after read: EmbeddedRead) {
         let session = read.session
-        guard session === foreground, session.revision == read.revision, session.jobID == read.jobID else {
+        // Text still being typed is a change like any other: committed, it makes the read outdated.
+        if session === foreground {
+            commitDraft()
+            commitTranslationDraft()
+        }
+        // A question that is already open is not answered on the user's behalf.
+        guard session === foreground, session.revision == read.revision, session.jobID == read.jobID,
+              pendingOpen == nil
+        else {
             media.notice = Self.outdatedReadNotice
             return
         }
@@ -277,12 +305,21 @@ extension SubtitleViewModel {
             return
         }
         let language = trackLanguage(read.track)
-        requestOpen(losing: [session]) { [weak self, weak session] in
+        let replace: @MainActor () -> Void = { [weak self, weak session] in
             guard let self, let session, session === foreground, session.batchItemID == nil else { return }
             stopJob(of: session)
             undoManager?.removeAllActions()
             session.load(embeddedTrack: read.track, lines: lines, complete: true, language: language)
-            reconcileTranslationTarget()
+        }
+        // Lines that are nowhere on disk and can't be had again (an unsaved transcription) are asked about too.
+        let onDisk = !session.hasUnsavedEdits && (session.savedSubtitleName != nil
+            || (session.loadedSubtitle != nil && session.translations.isEmpty))
+        let losesLines = session.hasUnsavedEdits
+            || (!session.sentences.isEmpty && !onDisk && !session.isReconstructible)
+        if losesLines || session.isWorking {
+            pendingOpen = PendingOpen(stopsJob: session.isWorking, losesEdits: losesLines, perform: replace)
+        } else {
+            replace()
         }
     }
 

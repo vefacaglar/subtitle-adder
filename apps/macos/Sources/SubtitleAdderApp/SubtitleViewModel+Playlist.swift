@@ -302,6 +302,11 @@ extension SubtitleViewModel {
         var settings = pipeline.settings
         settings.language = item.sourceLanguage
         settings.model = modelFitting(language: item.sourceLanguage, preferred: settings.model)
+        // Text being typed into the video on screen is the user's work: committed, its lines are theirs.
+        if session === foreground {
+            commitDraft()
+            commitTranslationDraft()
+        }
         // Lines read from the video that nobody changed are no lines to the run: it transcribes.
         stopEmbeddedRead(of: session)
         session.dropEmbeddedLines()
@@ -330,7 +335,7 @@ extension SubtitleViewModel {
             if session.jobID != jobID || session.loadedSubtitle != nil { return .interrupted }
             if case .failed(let message) = session.status { return .failed(message) }
             if session.sentences.isEmpty { return .failed(.key("Videoda konuşma bulunamadı.")) }
-        } else if !item.sourceLanguage.isEmpty {
+        } else if !item.sourceLanguage.isEmpty, session.embeddedTrack == nil || session.linesSourceLanguage == nil {
             session.linesSourceLanguage = item.sourceLanguage
         }
         if Task.isCancelled { return .cancelled }

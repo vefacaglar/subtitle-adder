@@ -42,6 +42,7 @@ struct PlayerView: View {
         var moves: Int
         var isFullScreen: Bool
         var isPlaying: Bool
+        var isInside: Bool
     }
 
     var body: some View {
@@ -53,9 +54,11 @@ struct PlayerView: View {
                 // Between AVKit's own controls (which stay reachable at the top and bottom) a click on the picture
                 // toggles playback, a double click full screen, and the scroll wheel changes the volume.
                 VideoPointerSurface(onClick: handleClick, onScroll: { model.adjustVolume(by: Double($0) * PlayerShortcut.volumeStep) })
-                PictureSubtitleOverlay(pictures: pictures, time: model.currentTime)
-                    .frame(width: rect.width, height: rect.height)
-                    .allowsHitTesting(false)
+                if !pictures.isEmpty {
+                    PictureSubtitleOverlay(pictures: pictures, model: model)
+                        .frame(width: rect.width, height: rect.height)
+                        .allowsHitTesting(false)
+                }
                 SubtitleOverlay(text: activeText, style: overlay.style, videoHeight: rect.height)
                     .frame(width: rect.width, height: rect.height)
                     .allowsHitTesting(false)
@@ -87,9 +90,12 @@ struct PlayerView: View {
                     isPointerInside = false
                 }
             }
-            .task(id: IdleTimer(moves: pointerMoves, isFullScreen: isFullScreen, isPlaying: model.isPlaying)) {
+            .task(id: IdleTimer(
+                moves: pointerMoves, isFullScreen: isFullScreen, isPlaying: model.isPlaying, isInside: isPointerInside
+            )) {
                 isPointerIdle = false
-                guard isFullScreen, model.isPlaying else { return }
+                // Never hidden while it is elsewhere (another screen).
+                guard isFullScreen, model.isPlaying, isPointerInside else { return }
                 try? await Task.sleep(for: Self.idleDelay)
                 guard !Task.isCancelled else { return }
                 isPointerIdle = true
@@ -347,10 +353,12 @@ private struct NativePlayerView: NSViewRepresentable {
 /// The image subtitles showing at `time`, scaled from their canvas to the shown video.
 private struct PictureSubtitleOverlay: View {
     let pictures: [PlacedPicture]
-    let time: Double
+    /// The position is read here, so that its ten updates a second only redraw this layer.
+    let model: PlayerModel
 
     private var showing: [(offset: Int, element: PlacedPicture)] {
-        Array(pictures.enumerated().filter { $0.element.picture.start <= time && time < $0.element.picture.end })
+        let time = model.currentTime
+        return Array(pictures.enumerated().filter { $0.element.picture.start <= time && time < $0.element.picture.end })
     }
 
     var body: some View {

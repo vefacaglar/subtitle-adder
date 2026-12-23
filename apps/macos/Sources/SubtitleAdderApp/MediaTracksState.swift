@@ -10,8 +10,6 @@ struct AudioChoice: Equatable, Sendable {
     var position: Int
     /// Number of audio tracks in the file.
     var count: Int
-    /// The track the file plays by default.
-    var isDefault: Bool
 }
 
 /// A text track being read into the list.
@@ -49,6 +47,10 @@ final class MediaTracksState {
     var tracks: MediaTracks?
     /// Audio tracks the user chose, by video.
     var audioChoices: [URL: AudioChoice] = [:]
+    /// The audio tracks of the videos listed in this run.
+    @ObservationIgnored var knownAudio: [URL: [MediaTracks.Audio]] = [:]
+    /// The audio track (by position) the player played last, by video.
+    @ObservationIgnored var playingAudio: [URL: Int] = [:]
     /// Videos whose own subtitles the user turned off; none is chosen for them again in this run.
     @ObservationIgnored var subtitlesOff: Set<URL> = []
     var read: EmbeddedRead?

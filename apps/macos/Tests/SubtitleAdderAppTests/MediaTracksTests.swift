@@ -29,8 +29,8 @@ import Testing
         return video
     }
 
-    private func makeModel(subtitles: String = subtitlesScript) throws -> SubtitleViewModel {
-        let engine = try FakeEngine.make(tracks: Self.tracksScript, extractSubtitles: subtitles)
+    private func makeModel(subtitles: String = subtitlesScript, tracks: String = tracksScript) throws -> SubtitleViewModel {
+        let engine = try FakeEngine.make(tracks: tracks, extractSubtitles: subtitles)
         let vm = SubtitleViewModel(
             catalog: ModelCatalog(engine: engine), defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!,
             launchState: EngineLaunchState()
@@ -105,16 +105,172 @@ import Testing
         #expect(vm.sentences.isEmpty)
     }
 
-    @Test func onlyAnAudioTrackOtherThanTheDefaultIsTranscribed() async throws {
+    @Test func theChosenOrTheHeardAudioTrackIsTranscribed() async throws {
         let vm = try makeModel()
         let video = try makeVideo()
+        // Nothing known yet: the engine picks.
+        #expect(vm.transcriptionAudioTrack(for: video) == nil)
         await show(vm, video)
         #expect(vm.transcriptionAudioTrack(for: video) == nil)
+        // The player plays the first track (a playback copy does): that one, not the engine's "best".
+        vm.playerPlaysAudio(position: 0, of: video)
+        #expect(vm.transcriptionAudioTrack(for: video) == 1)
         let second = vm.chooseAudio(stream: 2)
-        #expect(second == AudioChoice(stream: 2, position: 1, count: 2, isDefault: false))
+        #expect(second == AudioChoice(stream: 2, position: 1, count: 2))
         #expect(vm.transcriptionAudioTrack(for: video) == 2)
+        // A chosen track is passed even when it is the default one.
         vm.chooseAudio(stream: 1)
+        #expect(vm.transcriptionAudioTrack(for: video) == 1)
+    }
+
+    @Test func aSingleAudioTrackIsLeftToTheEngine() {
+        let vm = SubtitleViewModel(
+            catalog: ModelCatalog(engine: nil), defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!,
+            launchState: EngineLaunchState()
+        )
+        let video = URL(filePath: "/one.mkv")
+        vm.media.knownAudio[SubtitleViewModel.sessionKey(video)] = [.init(index: 1)]
+        vm.playerPlaysAudio(position: 0, of: video)
         #expect(vm.transcriptionAudioTrack(for: video) == nil)
+    }
+
+    @Test func aTrackNeverChangesTheTranslationTargetOrTheDisplayChoice() async throws {
+        let tracks = #"""
+        echo '{"event": "tracks", "audio": [], "subtitles": [{"index": 3, "language": "en", "codec": "subrip", "kind": "text", "default": true, "forced": false}]}'
+        """#
+        let vm = try makeModel(tracks: tracks)
+        vm.translationTarget = "en"
+        vm.displayMode = .both
+        await show(vm, try makeVideo())
+        #expect(vm.sentences.count == 1)
+        #expect(vm.translationTarget == "en" && vm.displayMode == .both)
+        // The container's language is what translation goes by, whatever the spoken language in the toolbar says.
+        #expect(vm.linesSourceLanguage == "en" && vm.translationSource == "en")
+    }
+
+    /// Lines the list already has, as a finished transcription that was never saved.
+    private func showWithUnsavedLines(_ vm: SubtitleViewModel) async throws {
+        let video = try makeVideo()
+        vm.openVideo(video)
+        vm.sentences = [Sentence(id: 1, start: 0, end: 1, text: "Recognized")]
+        vm.status = .finished
+        await show(vm, video)
+        #expect(vm.sentences.map(\.text) == ["Recognized"] && !vm.hasUnsavedEdits)
+    }
+
+    @Test func aReadOverAnUnsavedTranscriptionAsksFirst() async throws {
+        let vm = try makeModel()
+        try await showWithUnsavedLines(vm)
+        vm.chooseSubtitleTrack(3)
+        await vm.media.readTask?.value
+        #expect(vm.pendingOpen != nil && vm.sentences.map(\.text) == ["Recognized"])
+        vm.confirmPendingOpen()
+        #expect(vm.sentences.map(\.text) == ["From the video"])
+    }
+
+    @Test func textTypedWhileATrackIsReadOverLinesKeepsThem() async throws {
+        let vm = try makeModel()
+        try await showWithUnsavedLines(vm)
+        vm.chooseSubtitleTrack(3)
+        // The read has not run yet: it starts once this test waits for it.
+        vm.updateDraft("Typed", for: vm.sentences[0].uid)
+        await vm.media.readTask?.value
+        #expect(vm.sentences.map(\.text) == ["Typed"])
+        #expect(vm.pendingOpen == nil && vm.media.notice != nil)
+    }
+
+    @Test func aReadNeverAnswersAQuestionThatIsAlreadyOpen() async throws {
+        let vm = try makeModel()
+        try await showWithUnsavedLines(vm)
+        vm.chooseSubtitleTrack(3)
+        vm.pendingOpen = PendingOpen(stopsJob: false, losesEdits: true, perform: {})
+        await vm.media.readTask?.value
+        #expect(vm.pendingOpen != nil && vm.media.notice != nil)
+        #expect(vm.sentences.map(\.text) == ["Recognized"])
+    }
+
+    @Test func aHalfReadTrackThatWasEditedSaysSoWhenItIsShownAgain() async throws {
+        let half = #"""
+        echo '{"event": "subtitles", "track": 3, "complete": false, "sentences": [{"id": 1, "start": 0, "end": 1, "text": "Half", "words": []}]}'
+        echo '{"event": "error", "message": "boom"}'
+        exit 1
+        """#
+        let vm = try makeModel(subtitles: half)
+        let video = try makeVideo()
+        await show(vm, video)
+        #expect(vm.sentences.map(\.text) == ["Half"] && !vm.foreground.embeddedComplete)
+        vm.setText("Mine", for: vm.sentences[0].uid)
+        await show(vm, nil)
+        #expect(vm.media.notice == nil)
+        await show(vm, video)
+        #expect(vm.sentences.map(\.text) == ["Mine"] && vm.media.notice != nil)
+    }
+
+    @Test func aPictureTrackIsReadOnceAndAShownVideoIsNotListedAgain() async throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: "pictures-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let tracks = "echo tracks >> '\(log.path)'\n" + #"""
+        echo '{"event": "tracks", "audio": [], "subtitles": [{"index": 4, "codec": "hdmv_pgs_subtitle", "kind": "picture", "default": true, "forced": false}]}'
+        """#
+        let pictures = "echo pictures >> '\(log.path)'\n" + #"""
+        echo '{"event": "pictures", "track": 4, "complete": true, "width": 1920, "height": 1080, "pictures": [{"start": 1, "end": 2, "x": 10, "y": 20, "width": 30, "height": 40, "file": "/tmp/p.png"}]}'
+        """#
+        let vm = try makeModel(subtitles: pictures, tracks: tracks)
+        let video = try makeVideo()
+        await show(vm, video)
+        await vm.media.pictureTask?.value
+        #expect(vm.media.pictureTrack == 4 && vm.sentences.isEmpty)
+        #expect(vm.media.pictures.map(\.canvas) == [CGSize(width: 1920, height: 1080)])
+
+        vm.chooseSubtitleTrack(4)
+        vm.showTracks(of: video)
+        await vm.media.tracksTask?.value
+        await vm.media.pictureTask?.value
+        #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n") == ["tracks", "pictures"])
+        #expect(vm.media.pictures.count == 1)
+
+        vm.turnSubtitlesOff()
+        #expect(vm.media.pictureTrack == nil && vm.media.pictures.isEmpty)
+    }
+
+    /// A batch run over a video whose own track is in the list.
+    private func runBatch(editing draft: String?) async throws -> (lines: [String], transcribed: Bool) {
+        let log = FileManager.default.temporaryDirectory.appending(path: "batch-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let engine = try FakeEngine.make(
+            transcribe: "echo run >> '\(log.path)'\n" + #"""
+            echo '{"event": "result", "language": "tr", "duration": 1, "audio": "/nonexistent.wav", "outputs": [], "sentences": [{"id": 1, "start": 0, "end": 1, "text": "Recognized", "words": []}]}'
+            """#,
+            translate: #"""
+            echo '{"event": "translation", "language": "en", "sentences": [{"id": 1, "start": 0, "end": 1, "text": "Line", "words": []}]}'
+            """#,
+            tracks: Self.tracksScript, extractSubtitles: Self.subtitlesScript
+        )
+        let vm = SubtitleViewModel(
+            catalog: ModelCatalog(engine: engine), defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!,
+            launchState: EngineLaunchState()
+        )
+        vm.offlineMode = false
+        vm.diarize = false
+        vm.translationTarget = "en"
+        let video = try makeVideo()
+        await show(vm, video)
+        #expect(vm.foreground.isEmbeddedPristine)
+        if let draft { vm.updateDraft(draft, for: vm.sentences[0].uid) }
+        vm.addToPlaylist([video], sourceLanguage: "tr")
+        vm.startPlaylist()
+        await vm.playlistTask?.value
+        return (vm.sentences.map(\.text), FileManager.default.fileExists(atPath: log.path))
+    }
+
+    @Test func aBatchRunTranscribesAVideoWhoseLinesAreOnlyItsTrack() async throws {
+        let run = try await runBatch(editing: nil)
+        #expect(run.lines == ["Recognized"] && run.transcribed)
+    }
+
+    @Test func aBatchRunKeepsWhatIsBeingTypedIntoTheVideoOnScreen() async throws {
+        let run = try await runBatch(editing: "Mine")
+        #expect(run.lines == ["Mine"] && !run.transcribed)
     }
 
     @Test func theAutomaticTrackPrefersTheInterfaceLanguageThenTheDefaultThenPictures() {

@@ -7344,6 +7344,38 @@
           }
         }
       }
+    },
+    "Videodaki altyazının yalnızca bir kısmı yüklendi. Parçayı yeniden seç.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Videodaki altyazının yalnızca bir kısmı yüklendi. Parçayı yeniden seç."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only part of the subtitles from the video was loaded. Choose the track again."
+          }
+        }
+      }
+    },
+    "Klasörde ara…": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klasörde ara…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search in folder…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

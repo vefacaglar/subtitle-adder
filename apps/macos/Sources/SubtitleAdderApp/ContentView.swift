@@ -140,6 +140,7 @@ struct ContentView: View {
         player.onNativeAudioSelected = { vm.playerChoseAudio(position: $0) }
         player.onNativeSubtitleSelected = { vm.playerChoseSubtitle(position: $0, count: $1) }
         player.onAudioTrackFailed = { vm.audioTrackFailed($0, keeping: $1) }
+        player.onPlayingAudio = { vm.playerPlaysAudio(position: $1, of: $0) }
         // The window closing or becoming key matters to the platform, whichever way SwiftUI tears the view down.
         chrome.onClose = { detachWindow() }
         chrome.onBecomeKey = { platform.claimPlayback(windowToken) }
@@ -160,6 +161,7 @@ struct ContentView: View {
         player.onNativeAudioSelected = nil
         player.onNativeSubtitleSelected = nil
         player.onAudioTrackFailed = nil
+        player.onPlayingAudio = nil
     }
 
     /// Everything right of the sidebar: the workspace switcher, the editor or the playlist, and the status bar.

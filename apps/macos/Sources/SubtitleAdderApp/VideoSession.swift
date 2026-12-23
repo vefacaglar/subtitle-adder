@@ -273,9 +273,10 @@ final class VideoSession {
     /// Lines of the video's own text track `track` (the first snapshot of a read, or its whole result).
     func load(embeddedTrack track: Int, lines: [Sentence], complete: Bool, language: String?) {
         resetForNewRun()
+        // The container says what the lines are in; the toolbar's spoken language is about the audio. The display
+        // choice is left alone: without translations only the original shows anyway.
         detectedLanguage = language
-        displayMode = .original
-        exportLanguage = .original
+        linesSourceLanguage = language
         sentences = lines
         embeddedTrack = track
         embeddedComplete = complete

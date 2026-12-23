@@ -6,7 +6,8 @@ final class PlaybackPreview: Sendable {
     let folder: URL
     var url: URL { folder.appending(path: "preview.mp4") }
 
-    private init() throws {
+    /// Tests make empty ones; the app goes through `prepare`.
+    init() throws {
         folder = WorkingDirectory.ensureExists().appending(path: "preview-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
