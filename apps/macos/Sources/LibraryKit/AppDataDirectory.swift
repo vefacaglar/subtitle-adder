@@ -2,7 +2,8 @@ import Foundation
 
 /// Where the app keeps its own data (`~/Library/Application Support/SubtitleAdder`): the media index, local profiles
 /// and the translation provider list. Unlike `WorkingDirectory` (the engine's scratch folder), nothing here is ever
-/// cleaned up by the app. Secrets (API keys, the remembered login) never go here; see `SecretStore`.
+/// cleaned up by the app. Secrets (API keys, the remembered login)
+/// are stored here only encrypted; see `EncryptedSecretStore`.
 public enum AppDataDirectory {
     /// `<Application Support>/SubtitleAdder`.
     public static func url(fileManager: FileManager = .default) -> URL {

@@ -7,8 +7,8 @@ public struct ExternalLLM: Sendable, Equatable {
     public var url: String
     /// Model name on the server; empty lets the engine pick the first one the server lists.
     public var model: String
-    /// Bearer token for providers that need one; blank for a server without authentication. It lives in memory
-    /// (`SecretStore`), never in the app's preferences or data files.
+    /// Bearer token for providers that need one; blank for a server without authentication. It is kept in the
+    /// encrypted secret store (`SecretStore`), never in the app's preferences or in plain text.
     public var apiKey: String
 
     public init(url: String, model: String = "", apiKey: String = "") {
