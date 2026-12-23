@@ -1861,7 +1861,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             if (readyCount < (transcriptionComplete ? 1 : MinAsyncBatchSentences)) return;
             SetSessionAsyncTranslating(video, true, session.AsyncTranslationFraction);
             asyncTranslationTask = PumpPartialTranslationsExternallyAsync(
-                engine, video, queuedAsyncUids, () => transcriptionComplete, currentJobToken);
+                engine, video, rawLanguage, targetLanguage, translationModel, queuedAsyncUids, () => transcriptionComplete, currentJobToken);
         }
         StartJob(video, running, token =>
         {
@@ -1963,7 +1963,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 if (session.Sentences.Count > 0)
                 {
                     var effSource = rawLanguage.Length > 0 ? rawLanguage : session.DetectedLanguage;
-                    var effTarget = IsForegroundVideo(video) ? _translationTarget : targetLanguage;
+                    var effTarget = targetLanguage;
                     if (effSource is not null && effSource == effTarget &&
                         SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != effSource) is { } alt)
                     {

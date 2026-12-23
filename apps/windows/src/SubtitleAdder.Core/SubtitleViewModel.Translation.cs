@@ -331,9 +331,16 @@ public sealed partial class SubtitleViewModel
         }
     }
 
+    /// <summary>
+    /// Translates finished lines in the background while the transcription runs. The languages and the model are the
+    /// ones the job started with: a change in the toolbar applies to the next job, never to the running one.
+    /// </summary>
     private async Task PumpPartialTranslationsExternallyAsync(
         IEngineClient engine,
         string? jobVideo,
+        string jobLanguage,
+        string jobTarget,
+        string model,
         HashSet<Guid> queuedAsyncUids,
         Func<bool> transcriptionComplete,
         CancellationToken token)
@@ -342,17 +349,20 @@ public sealed partial class SubtitleViewModel
         while (!token.IsCancellationRequested)
         {
             List<Sentence>? batch = null;
-            var target = "";
+            var target = jobTarget;
             string? source = null;
-            var model = "";
             await _ui.InvokeAsync(() =>
             {
                 if (token.IsCancellationRequested) return;
                 var complete = transcriptionComplete();
                 var stableCount = complete ? session.Sentences.Count : Math.Max(0, session.Sentences.Count - 2);
-                target = _translationTarget;
-                source = _language.Length > 0 ? _language : session.DetectedLanguage;
-                model = _translationModel;
+                source = jobLanguage.Length > 0 ? jobLanguage : session.DetectedLanguage;
+                // The detected language can turn out to be the target; the final pass falls back the same way.
+                if (source is not null && source == target &&
+                    SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != source) is { } alternative)
+                {
+                    target = alternative.Code;
+                }
                 if (source == target) return;
                 var candidates = session.Sentences
                     .Take(stableCount)
