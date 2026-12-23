@@ -20,34 +20,55 @@ struct ContentView: View {
     @State private var exportDocument: TextDocument?
     @State private var chrome = WindowChrome()
 
+    // In three parts: as one chain of modifiers it is too much for the type checker.
     var body: some View {
-        NavigationSplitView(columnVisibility: sidebarVisibility) {
-            FileExplorerSidebar(model: explorer, vm: vm, openVideo: showVideo)
-                .navigationSplitViewColumnWidth(min: Self.sidebarMinWidth, ideal: 260, max: 420)
-        } detail: {
-            workspaceContent
-                .frame(minWidth: Self.detailMinWidth)
+        content
+        .alert(
+            L("İşlem tamamlanamadı"),
+            isPresented: Binding(get: { platform.actionFailure != nil }, set: { if !$0 { platform.actionFailure = nil } })
+        ) {
+            Button(L("Tamam")) { platform.actionFailure = nil }
+        } message: {
+            Text(platform.actionFailure?.message ?? "")
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard !urls.isEmpty else { return false }
-            vm.openFiles(urls)
-            return true
+        // Leaving the editor stops the picture; coming back leaves it as it is.
+        .onChange(of: vm.workspace) { _, workspace in
+            if workspace != .editor { player.pause() }
         }
-        .toolbar { toolbar }
-        // Theater mode: generate (⌘↩) and stop (⌘.) stay in the File menu while the toolbar is out of the way.
-        .toolbar(vm.isTheaterMode ? .hidden : .automatic, for: .windowToolbar)
-        // Lets the menu commands act on this window's view model only while it is the key window (not Settings).
-        .focusedSceneValue(\.subtitleVM, vm)
-        // ⌘O (File menu) runs this window's own picker action, offered only while a video can be picked. It is a
-        // per-window action (not state on the shared view model), so it never reaches another open window.
-        .focusedSceneValue(\.chooseVideo, chooseVideoAction)
-        .background { WindowReader { chrome.attach($0) } }
-        .onAppear { attachWindow() }
-        // Closing the window stops its player and lets go of everything that points back at it.
-        .onDisappear { detachWindow() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            player.cancelPreview()
+        .onChange(of: vm.sentences, initial: true) { _, list in player.setSentences(list) }
+        // The app draws the video's subtitles itself; AVFoundation's own would be drawn over them.
+        .onChange(of: vm.media.tracks) { _, tracks in
+            let hasSubtitles = tracks.map { !$0.subtitles.isEmpty } ?? false
+            player.suppressesNativeSubtitles = hasSubtitles
         }
+        .fileImporter(isPresented: $pickingVideo, allowedContentTypes: MediaFileTypes.pickerTypes, onCompletion: videoPicked)
+        // A second importer on the same view isn't presented reliably, so it hangs off a background.
+        .background {
+            Color.clear.fileImporter(isPresented: $pickingSubtitle, allowedContentTypes: Self.subtitleTypes, onCompletion: subtitlePicked)
+        }
+        .confirmsOpening(in: vm)
+        // An open the playlist run's claim on a video keeps from happening says so; there is nothing to confirm.
+        .background {
+            Color.clear.alert(
+                L("İşlem tamamlanamadı"),
+                isPresented: Binding(get: { vm.openRefusal != nil }, set: { if !$0 { vm.openRefusal = nil } })
+            ) {
+                Button(L("Tamam")) { vm.openRefusal = nil }
+            } message: {
+                Text(vm.openRefusal?.text ?? "")
+            }
+        }
+        .fileExporter(
+            isPresented: exportPresented,
+            document: exportDocument,
+            contentType: .plainText,
+            defaultFilename: vm.exportFilename
+        ) { vm.exportFinished($0) }
+    }
+
+    /// The window with everything that loads at launch or follows the open video and the profile.
+    private var content: some View {
+        window
         .navigationTitle(vm.video?.lastPathComponent ?? "Subtitle Adder")
         .task { await catalog.load() }
         .task { await explorer.start() }
@@ -78,51 +99,47 @@ struct ContentView: View {
         // The platform hears about it after the player has let go of the old video, so it can still report where that
         // was.
         .onChange(of: vm.video, initial: true) { _, url in
-            player.load(url, autoPlay: vm.autoPlayVideo || forcePlay, audio: url.flatMap { vm.audioChoice(for: $0) })
-            vm.showTracks(of: url)
-            forcePlay = false
-            platform.playerVideoChanged(to: url, countsAsOpen: true)
+            loadPlayer(url)
         }
-        .alert(
-            L("İşlem tamamlanamadı"),
-            isPresented: Binding(get: { platform.actionFailure != nil }, set: { if !$0 { platform.actionFailure = nil } })
-        ) {
-            Button(L("Tamam")) { platform.actionFailure = nil }
-        } message: {
-            Text(platform.actionFailure?.message ?? "")
+    }
+
+    /// The sidebar and the workspace, with what belongs to the window itself.
+    private var window: some View {
+        NavigationSplitView(columnVisibility: sidebarVisibility) {
+            FileExplorerSidebar(model: explorer, vm: vm, openVideo: showVideo)
+                .navigationSplitViewColumnWidth(min: Self.sidebarMinWidth, ideal: 260, max: 420)
+        } detail: {
+            workspaceContent
+                .frame(minWidth: Self.detailMinWidth)
         }
-        // Leaving the editor stops the picture; coming back leaves it as it is.
-        .onChange(of: vm.workspace) { _, workspace in
-            if workspace != .editor { player.pause() }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty else { return false }
+            vm.openFiles(urls)
+            return true
         }
-        .onChange(of: vm.sentences, initial: true) { _, list in player.setSentences(list) }
-        // The app draws the video's subtitles itself; AVFoundation's own would be drawn over them.
-        .onChange(of: vm.media.tracks) { _, tracks in
-            player.suppressesNativeSubtitles = !(tracks?.subtitles.isEmpty ?? true)
+        .toolbar { toolbar }
+        // Theater mode: generate (⌘↩) and stop (⌘.) stay in the File menu while the toolbar is out of the way.
+        .toolbar(vm.isTheaterMode ? .hidden : .automatic, for: .windowToolbar)
+        // Lets the menu commands act on this window's view model only while it is the key window (not Settings).
+        .focusedSceneValue(\.subtitleVM, vm)
+        // ⌘O (File menu) runs this window's own picker action, offered only while a video can be picked. It is a
+        // per-window action (not state on the shared view model), so it never reaches another open window.
+        .focusedSceneValue(\.chooseVideo, chooseVideoAction)
+        .background { WindowReader { chrome.attach($0) } }
+        .onAppear { attachWindow() }
+        // Closing the window stops its player and lets go of everything that points back at it.
+        .onDisappear { detachWindow() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            player.cancelPreview()
         }
-        .fileImporter(isPresented: $pickingVideo, allowedContentTypes: MediaFileTypes.pickerTypes, onCompletion: videoPicked)
-        // A second importer on the same view isn't presented reliably, so it hangs off a background.
-        .background {
-            Color.clear.fileImporter(isPresented: $pickingSubtitle, allowedContentTypes: Self.subtitleTypes, onCompletion: subtitlePicked)
-        }
-        .confirmsOpening(in: vm)
-        // An open the playlist run's claim on a video keeps from happening says so; there is nothing to confirm.
-        .background {
-            Color.clear.alert(
-                L("İşlem tamamlanamadı"),
-                isPresented: Binding(get: { vm.openRefusal != nil }, set: { if !$0 { vm.openRefusal = nil } })
-            ) {
-                Button(L("Tamam")) { vm.openRefusal = nil }
-            } message: {
-                Text(vm.openRefusal?.text ?? "")
-            }
-        }
-        .fileExporter(
-            isPresented: exportPresented,
-            document: exportDocument,
-            contentType: .plainText,
-            defaultFilename: vm.exportFilename
-        ) { vm.exportFinished($0) }
+    }
+
+    private func loadPlayer(_ url: URL?) {
+        let audio = url.flatMap { vm.audioChoice(for: $0) }
+        player.load(url, autoPlay: vm.autoPlayVideo || forcePlay, audio: audio)
+        vm.showTracks(of: url)
+        forcePlay = false
+        platform.playerVideoChanged(to: url, countsAsOpen: true)
     }
 
     /// Hooks the window's keys and its player up. Undone by `detachWindow`.
@@ -282,7 +299,10 @@ struct ContentView: View {
         // The player's own track, else the choice, else what plays without one (a playback copy holds the first).
         let chosen = vm.video.flatMap { vm.audioChoice(for: $0)?.position }
         let standard = player.playsPreview ? 0 : tracks.audio.firstIndex(where: \.isDefault) ?? 0
-        let read: (track: Int, fraction: Double?)? = vm.media.read.flatMap { $0.session === vm.foreground ? (track: $0.track, fraction: $0.fraction) : nil }
+        var read: (track: Int, fraction: Double?)?
+        if let current = vm.media.read, current.session === vm.foreground {
+            read = (track: current.track, fraction: current.fraction)
+        }
         return TrackMenu.build(
             tracks, activeAudio: chosen ?? player.audioPosition ?? standard, reading: read,
             loaded: vm.foreground.embeddedTrack, loadedPristine: vm.foreground.isEmbeddedPristine,
