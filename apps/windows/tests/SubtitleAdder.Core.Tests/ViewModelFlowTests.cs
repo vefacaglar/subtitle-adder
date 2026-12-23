@@ -918,6 +918,22 @@ public class ViewModelTranslationTests
     [Fact]
     public async Task PipelinedPlaylistOverlapsAudioExtractionTranscriptionAndTranslationAcrossVideos()
     {
+        // Three engine streams report at the same time here, and the view model relies on its dispatcher to serialize
+        // their playlist updates. ImmediateDispatcher would run them on three pool threads at once and lose some, so
+        // this test needs a real single-threaded UI dispatcher, like the app has.
+        using var ui = new UiThread();
+        await ui.Run(PipelinedPlaylistOverlapsStagesOnUiThread);
+    }
+
+    /// <summary>The file's text, or <c>null</c> while it does not exist or is still being written.</summary>
+    private static string? ReadIfComplete(string path)
+    {
+        try { return File.Exists(path) ? File.ReadAllText(path) : null; }
+        catch (IOException) { return null; }
+    }
+
+    private static async Task PipelinedPlaylistOverlapsStagesOnUiThread()
+    {
         using var _ = new LanguageScope(UILanguage.Tr);
         var rootDir = Path.Combine(Path.GetTempPath(), $"subtitle-adder-pipelined-{Guid.NewGuid()}");
         Directory.CreateDirectory(rootDir);
@@ -931,7 +947,7 @@ public class ViewModelTranslationTests
             var engine = new PipelinedTestEngineClient { AutoCompleteExtractAudio = false };
             var settings = new InMemorySettingsStore();
             settings.SetBool(SubtitleViewModel.OfflineModeDefaultsKey, false);
-            var vm = new SubtitleViewModel(new ModelCatalog(engine), settings);
+            var vm = new SubtitleViewModel(new ModelCatalog(engine), settings, new SynchronizationContextDispatcher());
             vm.TranslationTarget = "tr";
 
             vm.AddToPlaylist([video1, video2, video3, video4], defaultSourceLanguage: "en");
@@ -1099,12 +1115,12 @@ public class ViewModelTranslationTests
             var reqB = engine.TranslateCalls[1].Sentences;
             engine.FinishTranslate(1, new EngineEvent.Translation("tr", [new Sentence(reqB[0].Id, reqB[0].Start, reqB[0].End, "B'den merhaba")]));
 
+            // The item is Completed just before its auto-save, so the file may still be open for writing: wait for its text.
             await Make.Eventually(() =>
                 vm.Playlist.All(p => p.State == PlaylistItemState.Completed) &&
-                File.Exists(Path.Combine(dirB, "EpisodeB.srt")),
+                ReadIfComplete(Path.Combine(dirB, "EpisodeB.srt")) == "B'den merhaba",
                 "Video B completed and saved");
 
-            Assert.Equal("B'den merhaba", await File.ReadAllTextAsync(Path.Combine(dirB, "EpisodeB.srt")));
             Assert.Equal(videoB, vm.Video);
             Assert.Single(vm.Sentences);
             Assert.Equal("Hello from B", vm.Sentences[0].Text);
