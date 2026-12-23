@@ -52,9 +52,11 @@ enum ProviderKey: Equatable, Sendable {
 extension SubtitleViewModel {
     // MARK: - Reading
 
-    /// What is known about the provider's key right now; `.loading` until the first read ends.
+    /// What is known about the provider's key right now; `.loading` until the first read ends. A key saved for another
+    /// server counts as none.
     func providerKey(for id: UUID) -> ProviderKey {
-        providerKeys[id] ?? .loading
+        if providerStore.isKeyWithheld(id) { return .absent }
+        return providerKeys[id] ?? .loading
     }
 
     /// The key as the provider list shows it: `sk-••••7890`, "Anahtar yok", or why it can't be shown.

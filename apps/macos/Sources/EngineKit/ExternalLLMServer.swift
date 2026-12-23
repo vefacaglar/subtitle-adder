@@ -102,6 +102,21 @@ public enum ExternalLLMServer {
         return !isLocalNetworkHost(host)
     }
 
+    /// Whether a key saved for the address `saved` may be sent to `address`: the same host, and not moved from https
+    /// to plain http. A change of port, path or model keeps it.
+    public static func keyMayFollow(from saved: String, to address: String) -> Bool {
+        func parsed(_ text: String) -> (scheme: String, host: String)? {
+            guard let normalized = normalizeBaseURL(text), let url = URL(string: normalized),
+                  let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased()
+            else { return nil }
+            return (scheme, host)
+        }
+        guard let old = parsed(saved), let new = parsed(address) else {
+            return saved.trimmingCharacters(in: .whitespacesAndNewlines) == address.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return old.host == new.host && !(old.scheme == "https" && new.scheme == "http")
+    }
+
     /// The request a redirect leads to: the key stays only when it goes to the host it was meant for, and never over
     /// plain `http://` to a host outside the local network.
     static func redirected(_ request: URLRequest, from original: URL?) -> URLRequest {

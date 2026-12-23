@@ -36,6 +36,79 @@ private func profile(_ presetID: String, model: String? = nil, url: String? = ni
 
 @MainActor
 @Suite struct TranslationProviderStoreTests {
+    // MARK: A key stays with its server
+
+    @Test(arguments: [
+        "http://192.168.1.50:11434", "https://api.groq.com/openai/v1", "http://api.openai.com/v1",
+    ])
+    func theKeyDoesNotFollowToAnotherServer(address: String) {
+        let fixture = Fixture()
+        let store = fixture.store()
+        var moved = store.add(profile("openai"), key: "sk-cloud")
+        moved.baseURL = address
+        #expect(store.update(moved))
+        #expect(fixture.secrets.accounts.isEmpty)
+        #expect(!store.isKeyWithheld(moved.id))
+    }
+
+    @Test func replacingThroughAddDropsTheKeyToo() {
+        let fixture = Fixture()
+        let store = fixture.store()
+        var moved = store.add(profile("openai"), key: "sk-cloud")
+        moved.baseURL = "http://192.168.1.50:11434"
+        store.add(moved)
+        #expect(fixture.secrets.accounts.isEmpty)
+    }
+
+    @Test func aPathOrModelChangeKeepsTheKey() {
+        let fixture = Fixture()
+        let store = fixture.store()
+        var changed = store.add(profile("openai"), key: "sk-cloud")
+        changed.baseURL = "https://API.openai.com/v2"
+        changed.model = "another"
+        #expect(store.update(changed))
+        #expect(store.apiKey(for: changed.id) == "sk-cloud")
+    }
+
+    @Test func aNewKeyTypedWithANewAddressIsKept() {
+        let fixture = Fixture()
+        let store = fixture.store()
+        var moved = store.add(profile("openai"), key: "sk-old")
+        moved.baseURL = "https://api.groq.com/openai/v1"
+        #expect(store.update(moved, key: "gsk-new"))
+        #expect(store.apiKey(for: moved.id) == "gsk-new")
+        #expect(!store.isKeyWithheld(moved.id))
+    }
+
+    @Test func anUnreadableKeyIsKeptButNotUsedForTheNewServer() {
+        final class Refusing: SecretStore, @unchecked Sendable {
+            let inner = InMemorySecretStore()
+            var refusing = false
+            func data(for account: String) -> Data? { refusing ? nil : inner.data(for: account) }
+            func read(_ account: String) -> SecretRead { refusing ? .unavailable : inner.read(account) }
+            func set(_ data: Data, for account: String) -> Bool { inner.set(data, for: account) }
+            func remove(_ account: String) { inner.remove(account) }
+        }
+        let fixture = Fixture()
+        let secrets = Refusing()
+        let store = TranslationProviderStore(fileURL: fixture.fileURL, secrets: secrets)
+        let original = store.add(profile("openai"), key: "sk-cloud")
+        secrets.refusing = true
+        var moved = original
+        moved.baseURL = "http://192.168.1.50:11434"
+        #expect(store.update(moved))
+        #expect(!secrets.inner.accounts.isEmpty)
+
+        // Readable again, and after a relaunch: still not used for the new address.
+        secrets.refusing = false
+        let reopened = TranslationProviderStore(fileURL: fixture.fileURL, secrets: secrets)
+        #expect(reopened.isKeyWithheld(moved.id))
+        #expect(reopened.apiKey(for: moved.id).isEmpty)
+        // Back at its own server it is used again.
+        #expect(reopened.update(original))
+        #expect(reopened.apiKey(for: original.id) == "sk-cloud")
+    }
+
     // MARK: Persistence
 
     @Test func startsEmptyWithoutAFile() {

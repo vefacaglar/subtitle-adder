@@ -308,6 +308,25 @@ import Testing
         #expect(vm.activeProviderMissingKey != nil)
     }
 
+    @Test func savingAnotherServerDropsTheStoredKeyAndTheSheetSaysSoFirst() async {
+        let env = Env()
+        let provider = savedProvider(env)
+        let (vm, state) = makeModel(env)
+        await vm.waitForProviderKeys()
+
+        var draft = ProviderDraft(editing: provider, key: vm.providerKey(for: provider.id))
+        #expect(!draft.dropsStoredKeyForNewAddress)
+        draft.baseURL = "https://api.openai.com/v2"
+        #expect(!draft.dropsStoredKeyForNewAddress)
+        draft.apply(preset: .preset(id: "lan"))
+        #expect(draft.dropsStoredKeyForNewAddress)
+        vm.updateProvider(draft.profile, key: draft.keyToSave)
+
+        #expect(env.secrets.stored(TranslationProviderStore.secretAccount(for: provider.id)) == nil)
+        #expect(vm.providerKey(for: provider.id) == .absent)
+        #expect(state.settings.externalLLM?.apiKey == "")
+    }
+
     @Test func theStoredKeyIsNotTestedAgainstAnotherServer() {
         let profile = openAI()
         var draft = ProviderDraft(editing: profile, key: .present("sk-cloud"))

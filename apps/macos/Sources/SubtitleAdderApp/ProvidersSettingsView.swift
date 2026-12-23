@@ -370,7 +370,7 @@ private struct ProviderEditorSheet: View {
     /// The key field starts empty for an existing provider: the stored key is not copied into it (and not shown), and
     /// stays as it is until something is typed or "Kayıtlı anahtarı sil" is pressed.
     private var keyPrompt: String {
-        if !draft.isNew {
+        if !draft.isNew, !draft.dropsStoredKeyForNewAddress {
             switch draft.storedKey {
             case .present(let key): return L("Kayıtlı anahtar korunur: %@", TranslationProviderStore.mask(key) ?? "")
             case .loading: return L("Anahtar okunuyor…")
@@ -384,6 +384,9 @@ private struct ProviderEditorSheet: View {
     private var storedKeyNote: String? {
         guard !draft.isNew else { return nil }
         if draft.removesStoredKey { return L("Kayıtlı anahtar kaydedilince silinecek.") }
+        if draft.dropsStoredKeyForNewAddress {
+            return L("Adres değişti: kayıtlı anahtar bu sunucuya gönderilmez, gerekiyorsa yeniden gir.")
+        }
         switch draft.storedKey {
         case .present: return draft.keyEdited ? nil : L("Alan boş bırakılırsa kayıtlı anahtar korunur.")
         case .unreadable:

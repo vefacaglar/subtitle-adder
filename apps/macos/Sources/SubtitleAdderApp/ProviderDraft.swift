@@ -106,23 +106,18 @@ struct ProviderDraft: Equatable {
     }
 
     /// The key a connection test sends: the typed one, else the stored one (empty when none could be read). The stored
-    /// key only goes to the server it was saved for: testing a new address (a LAN server, say, in place of a cloud
-    /// provider) never carries the old one's key there.
+    /// key only goes to the server it was saved for (`ExternalLLMServer.keyMayFollow`).
     var effectiveKey: String {
         if isNew || keyEdited { return apiKey }
-        if case .present(let key) = storedKey, pointsAtSavedServer { return key }
+        if case .present(let key) = storedKey, ExternalLLMServer.keyMayFollow(from: savedBaseURL, to: baseURL) { return key }
         return ""
     }
 
-    private var pointsAtSavedServer: Bool {
-        func server(_ address: String) -> [String]? {
-            guard let normalized = ExternalLLMServer.normalizeBaseURL(address), let url = URL(string: normalized),
-                  let scheme = url.scheme, let host = url.host()
-            else { return nil }
-            return [scheme.lowercased(), host.lowercased(), url.port.map(String.init) ?? ""]
-        }
-        let current = server(baseURL)
-        return current != nil && current == server(savedBaseURL)
+    /// Saving will remove (or stop using) the stored key because the address now names another server and no new key
+    /// was typed. The sheet says so before saving.
+    var dropsStoredKeyForNewAddress: Bool {
+        !isNew && !keyEdited && storedKey != .absent && hasUsableAddress
+            && !ExternalLLMServer.keyMayFollow(from: savedBaseURL, to: baseURL)
     }
 
     /// Picking another provider type refills the name, address and model with its defaults (and forgets the models of

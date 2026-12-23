@@ -87,12 +87,19 @@ extension SubtitleViewModel {
     /// not touched), a string replaces it (blank removes it). Activation is left as it is. `nil` for an unknown provider.
     @discardableResult
     func updateProvider(_ profile: TranslationProviderProfile, key: String? = nil) -> ProviderSaveResult? {
+        let before = providerStore.providers.first { $0.id == profile.id }
         guard providerStore.update(profile) else { return nil }
         let keyStored = key.map { writeKey($0, for: profile.id) } ?? true
         // The last test, and one still running, were about the old settings.
         forgetTests(of: profile.id)
         publishLaunchSettings()
         let stored = providerStore.providers.first { $0.id == profile.id } ?? profile
+        // The address moved to another server without a new key: the store removed the old one.
+        if key == nil, let before, stored.keyBaseURL == nil,
+           !ExternalLLMServer.keyMayFollow(from: before.keyBaseURL ?? before.baseURL, to: stored.baseURL) {
+            recordKeyWritten("", stored: true, for: profile.id)
+            publishLaunchSettings()
+        }
         return ProviderSaveResult(profile: stored, keyStored: keyStored)
     }
 

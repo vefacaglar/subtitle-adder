@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "tr",
   "strings": {
+    "Adres değişti: kayıtlı anahtar bu sunucuya gönderilmez, gerekiyorsa yeniden gir.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adres değişti: kayıtlı anahtar bu sunucuya gönderilmez, gerekiyorsa yeniden gir."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The address changed: the saved key is not sent to this server, enter it again if needed."
+          }
+        }
+      }
+    },
     " · çeviri: %@": {
       "localizations": {
         "tr": {

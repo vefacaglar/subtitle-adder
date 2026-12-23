@@ -20,6 +20,9 @@ public struct TranslationProviderProfile: Sendable, Equatable, Identifiable, Cod
     public var asyncTranslation: Bool
     /// Models the provider reported on its last successful connection test.
     public var discoveredModels: [String]
+    /// Set by the store when the address moved to another server while the stored key could not be removed (it was
+    /// unreadable): the address that key was saved for. The key is not used while this is set.
+    public internal(set) var keyBaseURL: String?
 
     public init(
         id: UUID = UUID(), name: String = "", presetID: String = TranslationProviderPreset.customID,
@@ -66,6 +69,7 @@ public struct TranslationProviderProfile: Sendable, Equatable, Identifiable, Cod
         case id, name, model, asyncTranslation, discoveredModels
         case presetID = "presetId"
         case baseURL = "baseUrl"
+        case keyBaseURL = "keyBaseUrl"
     }
 
     /// Lenient like the Windows reader: every field but the id has a default, unknown keys (the Windows file also
@@ -79,6 +83,7 @@ public struct TranslationProviderProfile: Sendable, Equatable, Identifiable, Cod
         model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
         asyncTranslation = try container.decodeIfPresent(Bool.self, forKey: .asyncTranslation) ?? true
         discoveredModels = try container.decodeIfPresent([String].self, forKey: .discoveredModels) ?? []
+        keyBaseURL = try container.decodeIfPresent(String.self, forKey: .keyBaseURL)
     }
 }
 
@@ -155,20 +160,23 @@ public final class TranslationProviderStore {
 
     // MARK: - Editing
 
-    /// Saves a new provider without touching the secret store and, unless told otherwise, makes it the active one.
-    /// Returns the profile as stored (trimmed, a blank name replaced by the preset's). The key is set separately, with
-    /// `setKey(_:for:)`, so the caller decides when the secret store is touched.
+    /// Saves a new provider and, unless told otherwise, makes it the active one. Returns the profile as stored (trimmed,
+    /// a blank name replaced by the preset's). The key is set separately, with `setKey(_:for:)`; the secret store is
+    /// only touched when an existing provider moves to another server (see `update`).
     @discardableResult
     public func add(_ profile: TranslationProviderProfile, setActive: Bool = true) -> TranslationProviderProfile {
-        let stored = normalized(profile)
+        var stored = normalized(profile)
+        stored.keyBaseURL = nil
         if let index = providers.firstIndex(where: { $0.id == stored.id }) {
+            stored.keyBaseURL = keyBinding(replacing: providers[index], with: stored)
             providers[index] = stored
         } else {
             providers.append(stored)
         }
         if setActive { activeProviderID = stored.id }
         save()
-        return stored
+        dropWithheldKey(of: stored.id)
+        return providers.first { $0.id == stored.id } ?? stored
     }
 
     /// Saves a new provider with its key (blank for none) and, unless told otherwise, makes it the active one.
@@ -177,18 +185,25 @@ public final class TranslationProviderStore {
     @discardableResult
     public func add(_ profile: TranslationProviderProfile, key: String, setActive: Bool = true) -> TranslationProviderProfile {
         let stored = add(profile, setActive: setActive)
-        storeKey(key, for: stored.id)
-        return stored
+        setKey(key, for: stored.id)
+        return providers.first { $0.id == stored.id } ?? stored
     }
 
     /// Replaces the provider with the same id. `key` `nil` keeps the stored key, a string replaces it (blank removes
-    /// it). Returns `false` for an unknown id.
+    /// it). A stored key never follows a provider to another server (`ExternalLLMServer.keyMayFollow`): without a new
+    /// key it is removed, or, when it can't be read right now, kept but not used. Returns `false` for an unknown id.
     @discardableResult
     public func update(_ profile: TranslationProviderProfile, key: String? = nil) -> Bool {
         guard let index = providers.firstIndex(where: { $0.id == profile.id }) else { return false }
-        providers[index] = normalized(profile)
-        if let key { storeKey(key, for: profile.id) }
+        var stored = normalized(profile)
+        stored.keyBaseURL = keyBinding(replacing: providers[index], with: stored)
+        providers[index] = stored
         save()
+        if let key {
+            setKey(key, for: stored.id)
+        } else {
+            dropWithheldKey(of: stored.id)
+        }
         return true
     }
 
@@ -241,17 +256,28 @@ public final class TranslationProviderStore {
     /// A reader that can be used from a background task.
     public nonisolated var keyReader: ProviderKeyReader { ProviderKeyReader(secrets: secrets) }
 
-    /// The provider's API key, empty when none is stored. Reads the secret store on the calling thread and cannot tell a
+    /// Whether the provider has a stored key that must not be used because it was saved for another server.
+    public func isKeyWithheld(_ id: UUID) -> Bool {
+        providers.first { $0.id == id }?.keyBaseURL != nil
+    }
+
+    /// The provider's API key, empty when none is stored (or it is withheld). Reads the secret store on the calling thread and cannot tell a
     /// missing key from an unreadable one; the app does not use it (see `keyReader`).
     public func apiKey(for id: UUID) -> String {
-        secrets.string(for: Self.secretAccount(for: id)) ?? ""
+        isKeyWithheld(id) ? "" : secrets.string(for: Self.secretAccount(for: id)) ?? ""
     }
 
     /// Replaces (blank removes) the key of an existing provider. `false` when the secret store refused it.
     @discardableResult
     public func setKey(_ key: String, for id: UUID) -> Bool {
         guard providers.contains(where: { $0.id == id }) else { return false }
-        return storeKey(key, for: id)
+        let stored = storeKey(key, for: id)
+        // A new key belongs to the current address. A removal only counts once the old entry is really gone.
+        let isBlank = key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if stored, isKeyWithheld(id), !isBlank || secrets.read(Self.secretAccount(for: id)) == .absent {
+            clearKeyBinding(of: id)
+        }
+        return stored
     }
 
     /// The key as shown in lists, `nil` when there is none (the app says "Anahtar yok"). Reads the secret store on the
@@ -268,6 +294,31 @@ public final class TranslationProviderStore {
         if key.count <= 4 { return "••••" }
         if key.count <= 8 { return "••••" + key.suffix(4) }
         return key.prefix(3) + "••••" + key.suffix(4)
+    }
+
+    /// The address the stored key stays bound to once `old` is replaced by `new`; `nil` when the key may go along.
+    private func keyBinding(replacing old: TranslationProviderProfile, with new: TranslationProviderProfile) -> String? {
+        let savedFor = old.keyBaseURL ?? old.baseURL
+        return ExternalLLMServer.keyMayFollow(from: savedFor, to: new.baseURL) ? nil : savedFor
+    }
+
+    /// Removes the key of a provider that moved to another server. One that can't be read right now is not deleted
+    /// blindly: it stays, and stays unused.
+    private func dropWithheldKey(of id: UUID) {
+        guard isKeyWithheld(id) else { return }
+        let account = Self.secretAccount(for: id)
+        switch secrets.read(account) {
+        case .found: secrets.remove(account)
+        case .absent: break
+        case .unavailable: return
+        }
+        if secrets.read(account) == .absent { clearKeyBinding(of: id) }
+    }
+
+    private func clearKeyBinding(of id: UUID) {
+        guard let index = providers.firstIndex(where: { $0.id == id }) else { return }
+        providers[index].keyBaseURL = nil
+        save()
     }
 
     // MARK: - Models and the engine
