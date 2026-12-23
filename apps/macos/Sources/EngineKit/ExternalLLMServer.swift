@@ -99,7 +99,40 @@ public enum ExternalLLMServer {
         guard let parsed = URL(string: url), parsed.scheme?.lowercased() == "http", let host = parsed.host() else {
             return false
         }
-        return !isLocalNetworkHost(host)
+        return !mayReceiveKeyOverHTTP(host)
+    }
+
+    /// The hosts a key may go to over plain `http://`: exactly the engine's `is_local_network_host`. Stricter than
+    /// `isLocalNetworkHost`, which also takes `.lan` and `.home.arpa` names, and it reads legacy IPv4 spellings
+    /// ("127.1", "2130706433") as the addresses they are.
+    static func mayReceiveKeyOverHTTP(_ host: String) -> Bool {
+        var name = host.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "[]")))
+        name = String(name.prefix { $0 != "%" }).lowercased()
+        while name.hasSuffix(".") { name.removeLast() }
+        if name.isEmpty { return false }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, name, &v6) == 1 {
+            let b = withUnsafeBytes(of: v6) { Array($0) }
+            if b[0..<10].allSatisfy({ $0 == 0 }), b[10] == 0xFF, b[11] == 0xFF {
+                return isLocalIPv4(b[12], b[13])
+            }
+            let loopback = b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1
+            return loopback || b[0] & 0xFE == 0xFC || (b[0] == 0xFE && b[1] & 0xC0 == 0x80)
+        }
+        var v4 = in_addr()
+        if name.allSatisfy({ "0123456789abcdefx.".contains($0) }), inet_aton(name, &v4) != 0 {
+            let b = withUnsafeBytes(of: v4.s_addr) { Array($0) }
+            return isLocalIPv4(b[0], b[1])
+        }
+        if name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".local") { return true }
+        return !name.contains(".")
+    }
+
+    private static func isLocalIPv4(_ first: UInt8, _ second: UInt8) -> Bool {
+        switch (first, second) {
+        case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31), (100, 64...127): true
+        default: false
+        }
     }
 
     /// Whether a key saved for the address `saved` may be sent to `address`: the same host, and not moved from https

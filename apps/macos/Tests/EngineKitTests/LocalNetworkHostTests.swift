@@ -33,3 +33,22 @@ import Testing
         #expect(ExternalLLM(url: "  ").isOnLocalNetwork == false)
     }
 }
+
+/// The key goes over plain http only where the engine would send it too (`is_local_network_host`).
+@Suite struct KeyDestinationTests {
+    @Test func theKeyFollowsTheEnginesHostList() {
+        for host in [
+            "localhost", "127.0.0.1", "127.1", "2130706433", "10.0.0.2", "192.168.1.50", "172.31.0.1", "100.64.0.1",
+            "169.254.3.4", "mac-mini", "mac.local.", "app.localhost", "[::1]", "[fe80::1]", "[fd12:3456::1]",
+            "[::ffff:192.168.1.1]",
+        ] {
+            #expect(!ExternalLLMServer.isInsecureKeyDestination("http://\(host):1234/v1"), "\(host) is local")
+        }
+        for host in [
+            "nas.lan", "box.home.arpa", "api.openai.com", "8.8.8.8", "134744072", "[2001:db8::1]", "[::ffff:8.8.8.8]",
+        ] {
+            #expect(ExternalLLMServer.isInsecureKeyDestination("http://\(host):1234/v1"), "\(host) is not local")
+            #expect(!ExternalLLMServer.isInsecureKeyDestination("https://\(host)/v1"))
+        }
+    }
+}
