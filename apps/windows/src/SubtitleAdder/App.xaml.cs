@@ -36,6 +36,7 @@ public partial class App : Application
     public static new App Current => (App)Application.Current;
 
     public ISettingsStore Settings { get; private set; } = null!;
+    public FileAssociationSwitch FileAssociations { get; private set; } = null!;
     public AppLanguage Language { get; private set; } = null!;
     public AppearanceSettings Appearance { get; private set; } = null!;
     public ModelCatalog Catalog { get; private set; } = null!;
@@ -75,17 +76,13 @@ public partial class App : Application
         _ = Task.Run(() => EncryptedVideoCacheStore.Shared.PurgeLegacyLayout());
         Settings = new JsonFileSettingsStore();
 
-        if (string.Equals(Path.GetFileName(Environment.ProcessPath), "SubtitleAdder.exe", StringComparison.OrdinalIgnoreCase) &&
-            Settings.GetBool("fileAssociationsDisabled") != true)
+        FileAssociations = new FileAssociationSwitch(new WindowsFileAssociations(), Settings);
+        if (FileAssociationSwitch.ShouldRegisterOnLaunch(
+                Environment.ProcessPath,
+                Settings.GetBool(FileAssociationSwitch.DisabledKey),
+                Environment.GetEnvironmentVariable(AppDataFolder.OverrideVariable)))
         {
-            try
-            {
-                _ = Task.Run(() => { try { FileAssociationRegistrar.Register(); } catch { } });
-            }
-            catch
-            {
-                // Ignore if registry access is restricted.
-            }
+            _ = FileAssociations.RegisterOnLaunchAsync();
         }
 
         // Must exist before anything builds a localized string.

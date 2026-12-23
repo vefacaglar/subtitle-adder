@@ -24,6 +24,8 @@ public sealed partial class SettingsWindow : Window
     private readonly SettingsRefreshSubscription _settingsRefresh;
     private long? _cacheUsedBytes;
     private bool _cacheBusy;
+    private bool? _fileTypesRegistered;   // what the card shows; null until the registry was read
+    private bool _fileTypesBusy;
     private int? _freedMB;   // shown in FreedBar; its text is rebuilt on a language switch
 
     public SettingsWindow()
@@ -51,6 +53,7 @@ public sealed partial class SettingsWindow : Window
 
         Refresh(refill: true);
         UpdateModels();
+        _ = ReadFileAssociationStatusAsync();
     }
 
     /// <summary>"general", "appearance" or "models".</summary>
@@ -329,50 +332,68 @@ public sealed partial class SettingsWindow : Window
 
     private void UpdateFileAssociationStatus()
     {
-        var registered = FileAssociationRegistrar.IsRegistered();
-        RegisterFileTypesLabel.Text = registered ? L("Kaydı kaldır") : L("Dosya türlerini kaydet");
+        RegisterFileTypesLabel.Text = _fileTypesRegistered == true ? L("Kaydı kaldır") : L("Dosya türlerini kaydet");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(RegisterFileTypesButton, RegisterFileTypesLabel.Text);
+        RegisterFileTypesButton.IsEnabled = !_fileTypesBusy && _fileTypesRegistered is not null;
+        OpenDefaultAppsButton.IsEnabled = !_fileTypesBusy;
     }
 
-    private void RegisterFileTypesButton_Click(object sender, RoutedEventArgs e)
+    private async Task ReadFileAssociationStatusAsync()
     {
-        try
-        {
-            if (FileAssociationRegistrar.IsRegistered())
-            {
-                FileAssociationRegistrar.Unregister();
-                App.Current.Settings.SetBool("fileAssociationsDisabled", true);
-                FileAssociationBar.Severity = InfoBarSeverity.Informational;
-                FileAssociationBar.Message = L("Dosya türü ilişkilendirmeleri kaldırıldı.");
-            }
-            else
-            {
-                FileAssociationRegistrar.Register();
-                App.Current.Settings.SetBool("fileAssociationsDisabled", false);
-                FileAssociationBar.Severity = InfoBarSeverity.Success;
-                FileAssociationBar.Message = L("Video ve altyazı dosya türleri Windows'a kaydedildi. “Varsayılan uygulamalar…”dan Subtitle Adder'ı varsayılan oynatıcı yapabilirsin.");
-            }
-            FileAssociationBar.IsOpen = true;
-            UpdateFileAssociationStatus();
-        }
-        catch (Exception error)
+        var registered = await App.Current.FileAssociations.IsRegisteredAsync();
+        // A change made meanwhile knows better.
+        if (_closed || _fileTypesBusy || _fileTypesRegistered is not null) return;
+        _fileTypesRegistered = registered;
+        UpdateFileAssociationStatus();
+    }
+
+    /// <summary>Changes the registration off the UI thread; both buttons stay disabled until the result is in.</summary>
+    private async Task<FileAssociationResult> ChangeFileAssociationsAsync(bool register, bool onlyIfNeeded = false)
+    {
+        _fileTypesBusy = true;
+        UpdateFileAssociationStatus();
+        var result = await App.Current.FileAssociations.ApplyAsync(register, onlyIfNeeded);
+        _fileTypesBusy = false;
+        _fileTypesRegistered = result.IsRegistered;
+        if (!_closed) UpdateFileAssociationStatus();
+        return result;
+    }
+
+    private async void RegisterFileTypesButton_Click(object sender, RoutedEventArgs e)
+    {
+        // The click means what the button said, whatever the registry holds by now.
+        if (_fileTypesBusy || _fileTypesRegistered is not { } shown) return;
+        var register = !shown;
+        var result = await ChangeFileAssociationsAsync(register);
+        if (_closed) return;
+        if (result.Error is { } error)
         {
             FileAssociationBar.Severity = InfoBarSeverity.Error;
-            FileAssociationBar.Message = error.Message;
-            FileAssociationBar.IsOpen = true;
+            FileAssociationBar.Message = (register
+                ? L("Dosya türleri Windows'a kaydedilemedi.")
+                : L("Dosya türü ilişkilendirmeleri kaldırılamadı.")) + " " + error.Message;
         }
+        else if (register)
+        {
+            FileAssociationBar.Severity = InfoBarSeverity.Success;
+            FileAssociationBar.Message = L("Video ve altyazı dosya türleri Windows'a kaydedildi. “Varsayılan uygulamalar…”dan Subtitle Adder'ı varsayılan oynatıcı yapabilirsin.");
+        }
+        else
+        {
+            FileAssociationBar.Severity = InfoBarSeverity.Informational;
+            FileAssociationBar.Message = L("Dosya türü ilişkilendirmeleri kaldırıldı.");
+        }
+        FileAssociationBar.IsOpen = true;
     }
 
     private async void OpenDefaultAppsButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_fileTypesBusy) return;
+        // The app is only listed there once it is registered.
+        await ChangeFileAssociationsAsync(register: true, onlyIfNeeded: true);
+        if (_closed) return;
         try
         {
-            if (!FileAssociationRegistrar.IsRegistered())
-            {
-                FileAssociationRegistrar.Register();
-                App.Current.Settings.SetBool("fileAssociationsDisabled", false);
-                UpdateFileAssociationStatus();
-            }
             await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps"));
         }
         catch

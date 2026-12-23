@@ -1895,6 +1895,38 @@
         }
       }
     },
+    "Dosya türleri Windows'a kaydedilemedi.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file types could not be registered with Windows."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dosya türleri Windows'a kaydedilemedi."
+          }
+        }
+      }
+    },
+    "Dosya türü ilişkilendirmeleri kaldırılamadı.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file type associations could not be removed."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dosya türü ilişkilendirmeleri kaldırılamadı."
+          }
+        }
+      }
+    },
     "Dosya türü ilişkilendirmeleri kaldırıldı.": {
       "localizations": {
         "en": {
