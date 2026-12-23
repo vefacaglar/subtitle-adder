@@ -47,5 +47,18 @@ public class AppDataFolderTests
     {
         var real = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubtitleAdder");
         Assert.Equal(real, AppDataFolder.Resolve(overridden));
+        Assert.Null(AppDataFolder.ScopeOf(overridden));
+    }
+
+    [Fact]
+    public void InstancesOnAnotherDataFolderDoNotTalkToTheUsersApp()
+    {
+        using var broker = new StateSyncBroker();
+        Assert.Equal(AppDataFolder.InstanceScope, broker.ChannelScope);
+        Assert.NotEqual($"{Environment.UserDomainName}\\{Environment.UserName}", broker.ChannelScope);
+
+        var folder = Path.Combine(Path.GetTempPath(), "one");
+        Assert.Equal(AppDataFolder.ScopeOf(folder), AppDataFolder.ScopeOf(folder.ToUpperInvariant() + Path.DirectorySeparatorChar));
+        Assert.NotEqual(AppDataFolder.ScopeOf(folder), AppDataFolder.ScopeOf(folder + "2"));
     }
 }

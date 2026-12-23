@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.UI.Xaml;
+using SubtitleAdder.Core;
 
 namespace SubtitleAdder;
 
@@ -14,7 +15,8 @@ namespace SubtitleAdder;
 /// </summary>
 public sealed class SingleInstanceCoordinator : IDisposable
 {
-    private static readonly string SafeUserName = SanitizeToken(Environment.UserName);
+    private static readonly string SafeUserName = SanitizeToken(Environment.UserName) +
+        (AppDataFolder.InstanceScope is { } scope ? "." + scope : "");
     private static readonly string MutexName = $@"Local\SubtitleAdder.SingleInstance.{SafeUserName}";
     private static readonly string PipeName = $"SubtitleAdder.SingleInstance.{SafeUserName}";
 

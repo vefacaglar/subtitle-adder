@@ -202,7 +202,7 @@ public sealed class StateSyncBroker : IDisposable
     {
         InstanceId = Guid.NewGuid().ToString("N");
         ChannelScope = string.IsNullOrWhiteSpace(channelScope)
-            ? $"{Environment.UserDomainName}\\{Environment.UserName}"
+            ? AppDataFolder.InstanceScope ?? $"{Environment.UserDomainName}\\{Environment.UserName}"
             : channelScope.Trim();
 
         _scopeHash = ComputeScopeHash(ChannelScope);
@@ -653,7 +653,7 @@ public sealed class StateSyncBroker : IDisposable
     private static string ComputeScopeHash(string? channelScope)
     {
         var rawScope = string.IsNullOrWhiteSpace(channelScope)
-            ? $"{Environment.UserDomainName}\\{Environment.UserName}"
+            ? AppDataFolder.InstanceScope ?? $"{Environment.UserDomainName}\\{Environment.UserName}"
             : channelScope.Trim();
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawScope)))[..16];
     }
