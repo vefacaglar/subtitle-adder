@@ -53,7 +53,14 @@ jobs:
         with:
           path: apps/macos/.build
           key: swiftpm-${{ runner.os }}-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}
-      - run: swift build
+      - name: swift build
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tee build.log || {
+            # Surface compile errors as annotations on the run summary.
+            grep -E "error:" build.log | sort -u | sed "s|$PWD/||" | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: swift test
         run: |
           set -o pipefail
