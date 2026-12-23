@@ -301,9 +301,9 @@ import Testing
         try sandbox.file("deep/Third.mp4")
         let index = sandbox.makeIndex()
         await index.crawl(from: sandbox.media, maxDepth: 2)
-        let model = sandbox.model(index: index)
-        model.isHubActive = true
-        await model.start()
+        // The feed of indexed videos is only there for a logged-in profile.
+        let model = await sandbox.loggedInModel(index: index)
+        await model.settle()
 
         let badges = Dictionary(uniqueKeysWithValues: model.cards.map { ($0.title, $0.subtitleExtension) })
         #expect(badges["Film"] == "srt")
@@ -312,7 +312,8 @@ import Testing
         #expect(badges["Third"] == .some(nil))
         // Four videos in two folders: two listings per refresh, not four.
         #expect(model.lastBadgeListings == 2)
-        let folder = ExplorerPaths.parent(of: model.cards.first { $0.title == "Film" }!.path)!
+        let film = try #require(model.cards.first { $0.title == "Film" })
+        let folder = try #require(ExplorerPaths.parent(of: film.path))
         let listed = sandbox.listingCount(of: folder)
         #expect(listed >= 1)
 
