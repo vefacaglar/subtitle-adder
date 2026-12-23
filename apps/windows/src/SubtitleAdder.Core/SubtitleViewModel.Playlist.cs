@@ -360,6 +360,10 @@ public sealed partial class SubtitleViewModel
         }
 
         IsPlaylistRunning = true;
+        foreach (var item in _playlist.Where(i => i.State is PlaylistItemState.Pending or PlaylistItemState.Failed).ToList())
+        {
+            DropTrackLinesForBatch(item.VideoPath);
+        }
         try
         {
             while (!token.IsCancellationRequested)
@@ -399,6 +403,7 @@ public sealed partial class SubtitleViewModel
 
                 // Step 1: Load or create the background session for nextItem.VideoPath without changing Vm.Video or triggering Player.Load.
                 var session = GetOrCreateSession(nextItem.VideoPath);
+                DropTrackLinesForBatch(nextItem.VideoPath);
                 if (session.Sentences.Count == 0 && SubtitleParser.FindSidecarSubtitle(nextItem.VideoPath) is { } sidecar)
                 {
                     try
@@ -458,8 +463,12 @@ public sealed partial class SubtitleViewModel
                 var itemSnapshot = nextItem;
                 var sentencesSnapshot = session.Sentences.ToList();
                 var preTranslatedSnapshot = new Dictionary<Guid, TranslationEntry>(session.Translations);
-                var sourceSnapshot = !string.IsNullOrEmpty(nextItem.SourceLanguage) ? nextItem.SourceLanguage : session.DetectedLanguage;
-                var targetSnapshot = sourceSnapshot is not null &&
+                // The user's edits of a subtitle track inside the video: its own language counts, and their target stays.
+                var trackLanguage = session.TrackLines?.Language;
+                var sourceSnapshot = trackLanguage is not null
+                    ? (trackLanguage.Length > 0 ? trackLanguage : null)
+                    : !string.IsNullOrEmpty(nextItem.SourceLanguage) ? nextItem.SourceLanguage : session.DetectedLanguage;
+                var targetSnapshot = trackLanguage is null && sourceSnapshot is not null &&
                     sourceSnapshot == batchTargetLanguage &&
                     SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != sourceSnapshot) is { } altTarget
                     ? altTarget.Code
@@ -511,6 +520,7 @@ public sealed partial class SubtitleViewModel
         finally
         {
             _activePlaylistItemId = null;
+            _batchAudioTracks.Clear();
             TranslationTarget = batchTargetLanguage;
             Language = originalSourceLanguage;
             IsPlaylistRunning = false;
@@ -539,16 +549,18 @@ public sealed partial class SubtitleViewModel
         try
         {
             var shouldRun = false;
+            int? audioTrack = null;
             await _ui.InvokeAsync(() =>
             {
                 if (token.IsCancellationRequested || stage2StartedIds.Contains(itemId)) return;
                 if (_playlist.All(i => i.Id != itemId)) return;
                 shouldRun = true;
+                audioTrack = PinBatchAudioTrack(videoPath);
             }).ConfigureAwait(false);
             if (!shouldRun) return;
 
             var sawEvents = false;
-            await foreach (var engineEvent in engine.ExtractAudio(videoPath, outDir, token).ConfigureAwait(false))
+            await foreach (var engineEvent in engine.ExtractAudio(videoPath, outDir, audioTrack, token).ConfigureAwait(false))
             {
                 sawEvents = true;
                 switch (engineEvent)

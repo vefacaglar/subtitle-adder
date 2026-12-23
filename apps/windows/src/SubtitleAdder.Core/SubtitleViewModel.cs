@@ -154,6 +154,13 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         public double? AsyncTranslationFraction { get; set; }
         public SubtitleDisplay DisplayMode { get; set; } = SubtitleDisplay.Original;
         public ExportLanguage ExportLanguage { get; set; } = ExportLanguage.Original;
+
+        /// <summary>Set while the lines come from a subtitle track inside the video.</summary>
+        public TrackLines? TrackLines { get; set; }
+
+        /// <summary>The audio track the user chose in the player, and the one that plays without a choice.</summary>
+        public AudioChoice? AudioChoice { get; set; }
+        public int? PlayingAudioTrack { get; set; }
     }
 
     private enum QueuedJobKind
@@ -224,8 +231,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         GenerateAndTranslateCommand = new RelayCommand(GenerateAndTranslate, () => CanGenerateAndTranslate);
         StartPlaylistCommand = new RelayCommand(StartPlaylist, () => CanStartPlaylist);
         CancelCommand = new RelayCommand(Cancel, () => IsWorking);
-        TranslateCommand = new RelayCommand(Translate, () => Sentences.Count > 0 && !IsWorking);
-        TranslateSelectedCommand = new RelayCommand(TranslateSelected, () => CanTranslateSelected);
+        TranslateCommand = new RelayCommand(() => TranslateLines(), () => Sentences.Count > 0 && !IsWorking && !IsTrackFillingLines);
+        TranslateSelectedCommand = new RelayCommand(() => TranslateLines(selectedOnly: true), () => CanTranslateSelected);
         UndoCommand = new RelayCommand(Undo, () => CanUndo);
         RedoCommand = new RelayCommand(Redo, () => CanRedo);
         MergeSelectedCommand = new RelayCommand(MergeSelectedWithNext, () => CanMergeSelected);
@@ -925,8 +932,11 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             ? $"{working.Label.Text} · {LabelText(EngineStage.Translating, _asyncTranslationFraction, JobPurpose.Translation)}"
             : working.Label.Text,
         _ when _isAsyncTranslating => LabelText(EngineStage.Translating, _asyncTranslationFraction, JobPurpose.Translation),
-        JobStatus.Finished => FinishedSummary,
+        JobStatus.Finished => IsTrackFillingLines
+            ? $"{FinishedSummary} · {TrackLabels.Reading(_textRead!.Fraction)}"
+            : FinishedSummary,
         JobStatus.Failed failed => failed.Message.Text,
+        _ when IsTrackFillingLines => TrackLabels.Reading(_textRead!.Fraction),
         _ => Video is null || Sentences.Count > 0
             ? L("Hazır")
             : L("Altyazı çıkarmak için sağ üstteki “Altyazı üret”e bas (Ctrl+Enter)"),
@@ -937,9 +947,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     {
         get
         {
-            var summary = L("%lld satır · dil: %@", (long)Sentences.Count, DetectedLanguage ?? "?");
-            if (TranslationLanguage is { } language) summary += L(" · çeviri: %@", language);
+            var language = DetectedLanguage ?? (ForegroundTrackLines?.Language is { Length: > 0 } own ? own : "?");
+            var summary = L("%lld satır · dil: %@", (long)Sentences.Count, language);
+            if (TranslationLanguage is { } translated) summary += L(" · çeviri: %@", translated);
             if (_savedSubtitleName is { } saved) summary += L(" · kaydedildi: %@", saved);
+            // Half a track must never pass for the whole one, however long ago its read stopped.
+            if (HoldsHalfTrack) summary += " · " + L("yalnızca bir kısmı yüklendi");
             return summary;
         }
     }
@@ -974,6 +987,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(StatusText));
             RaiseSelectionDerived();
             RaiseCommands();
+            OnLinesChanged();
         }
     }
 
@@ -1042,7 +1056,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
 
     private HashSet<Guid> _selectedUids = [];
     public IReadOnlySet<Guid> SelectedUids => _selectedUids;
-    public bool CanTranslateSelected => _selectedUids.Count > 0 && !IsWorking;
+    public bool CanTranslateSelected => _selectedUids.Count > 0 && !IsWorking && !IsTrackFillingLines;
 
     public void SetSelectedLines(IEnumerable<Guid> uids, Guid? active = null)
     {
@@ -1105,9 +1119,14 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Source language that changes with the language code (automatic if empty); passed to the translate command as
-    /// <c>--from</c>. With automatic selection, the language detected by the engine is used.
+    /// <c>--from</c>. With automatic selection, the language detected by the engine is used. Lines from a subtitle track
+    /// inside the video are in the track's language, whatever is spoken.
     /// </summary>
-    public string? TranslationSource => _language.Length > 0 ? _language : _detectedLanguage;
+    public string? TranslationSource => ForegroundTrackLines?.Language is { } own
+        ? (own.Length > 0 ? own : null)
+        : SpokenLanguage;
+
+    private string? SpokenLanguage => _language.Length > 0 ? _language : _detectedLanguage;
 
     /// <summary>Tooltip of the translation target picker.</summary>
     public string TranslationTargetHelp => TranslationSource is null
@@ -1174,7 +1193,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     public bool ExportsTranslation => _exportLanguage == ExportLanguage.Translated && HasTranslations;
 
     /// <summary>Whether "Dışa aktar…" is enabled.</summary>
-    public bool CanExport => HasSentences && _status is not JobStatus.Working;
+    public bool CanExport => HasSentences && _status is not JobStatus.Working && !IsTrackFillingLines;
 
     /// <summary>Whether "Altyazıyı kaydet" is enabled (needs a video or subtitle path and exportable lines).</summary>
     public bool CanSaveSubtitle => CanExport && (_video is not null || _loadedSubtitlePath is not null);
@@ -1192,7 +1211,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     {
         var targetVideo = _video;
         var targetLoadedSubtitle = _loadedSubtitlePath;
-        if (VideoSubtitlePath is not { } path) return null;
+        if (IsTrackFillingLines || VideoSubtitlePath is not { } path) return null;
         FinishEditing();
         if (Catalog.Engine is not { } engine)
         {
@@ -1285,7 +1304,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     /// <summary>The target language can't be the same as the source language; if it is, switches to another target.</summary>
     public void ReconcileTranslationTarget()
     {
-        if (TranslationSource is not { } source || source != _translationTarget) return;
+        // Not for the language of a subtitle track: loading one never changes the user's target.
+        if (SpokenLanguage is not { } source || source != _translationTarget) return;
         if (SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != source) is not { } next) return;
         TranslationTarget = next.Code;
     }
@@ -1549,8 +1569,15 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     public void OpenVideo(string? path)
     {
         if (path == _video) return;
-        var openGen = Interlocked.Increment(ref _openVideoGeneration);
         FinishEditing();
+        LeaveTracks();
+        SwitchToVideo(path);
+        EnterTracks();
+    }
+
+    private void SwitchToVideo(string? path)
+    {
+        var openGen = Interlocked.Increment(ref _openVideoGeneration);
         SaveCurrentVideoSession();
 
         _isRestoringSession = true;
@@ -1584,6 +1611,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ExportFileName));
                 OnPropertyChanged(nameof(VideoSubtitlePath));
                 RaiseCommands();
+                // Lines read from the video that nobody changed give way to a subtitle file that appeared since.
+                if (IsUntouchedTrack(existingSession)) LookUpSidecar(path, openGen);
                 return;
             }
 
@@ -1605,7 +1634,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
 
         SaveCurrentVideoSession();
 
-        if (path is null) return;
+        if (path is not null) LookUpSidecar(path, openGen);
+    }
+
+    /// <summary>Loads the subtitle file next to the opened video, if there is one and the video has no lines of its own yet.</summary>
+    private void LookUpSidecar(string path, int openGen)
+    {
         if (_ui is ImmediateDispatcher)
         {
             if (SubtitleParser.FindSidecarSubtitle(path) is { } sidecar)
@@ -1616,7 +1650,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         }
 
         var targetVideo = path;
-        _ = Task.Run(async () =>
+        _sidecarPending = true;
+        var search = Task.Run(async () =>
         {
             string? sidecar = null;
             IReadOnlyList<Sentence>? parsed = null;
@@ -1636,8 +1671,10 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             await _ui.InvokeAsync(() =>
             {
                 var session = GetOrCreateSession(targetVideo);
+                if (IsForegroundVideo(targetVideo) ? ForegroundIsUntouchedTrack : IsUntouchedTrack(session)) ClearTrackLines(targetVideo);
                 if (session.Sentences.Count == 0 && session.Status is JobStatus.Idle)
                 {
+                    ForgetTrackLines(targetVideo);
                     session.LoadedSubtitlePath = sidecar;
                     session.Sentences = [.. parsed];
                     session.Status = JobStatus.FinishedStatus;
@@ -1659,6 +1696,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 }
             }).ConfigureAwait(false);
         });
+        _ = search.ContinueWith(
+            _ => _ui.InvokeAsync(() =>
+            {
+                if (openGen == Volatile.Read(ref _openVideoGeneration)) SidecarSearchEnded();
+            }),
+            TaskScheduler.Default);
     }
 
     /// <summary>Loads an existing subtitle file (<c>.srt</c>, <c>.vtt</c>, <c>.ass</c>, <c>.json</c>) directly without audio extraction.</summary>
@@ -1680,6 +1723,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                     Catalog.ActiveModels = new HashSet<string>();
                 }
             }
+            ForgetTrackLines(_video);
             _loadedSubtitlePath = path;
             DetectedLanguage = null;
             _savedSubtitleName = null;
@@ -1784,6 +1828,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             return;
         }
 
+        ForgetTrackLines(video);
         session.Sentences = [];
         session.Translations = new Dictionary<Guid, TranslationEntry>();
         session.TranslationLanguage = null;
@@ -1830,6 +1875,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             Model = runningModel,
             Diarize = diarize,
             Speakers = speakerCount >= 2 ? speakerCount : null,
+            AudioTrack = EngineAudioTrack(video),
         };
         // With diarization, `downloading_model` can run twice back to back; the tracker tells which model it is.
         var tracker = new DownloadPhaseTracker(
@@ -2345,6 +2391,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         StopJob();
+        LeaveTracks();
         foreach (var path in _sessionTempFiles) DeleteQuietly(path);
         _sessionTempFiles.Clear();
         CleanupTempDirectory();
@@ -2385,6 +2432,14 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             {
                 try
                 {
+                    // Deepest first, so that a folder of empty folders goes too.
+                    foreach (var folder in Directory.EnumerateDirectories(tempDir, "*", SearchOption.AllDirectories)
+                                 .OrderByDescending(d => d.Length).ToList())
+                    {
+                        // A folder just made is about to be used.
+                        if (nowUtc - Directory.GetCreationTimeUtc(folder) < TimeSpan.FromMinutes(1)) continue;
+                        if (!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder, recursive: false);
+                    }
                     if (!Directory.EnumerateFileSystemEntries(tempDir).Any())
                     {
                         Directory.Delete(tempDir, recursive: false);

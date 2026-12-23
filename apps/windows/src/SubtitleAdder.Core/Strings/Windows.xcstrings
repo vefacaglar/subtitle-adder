@@ -61,6 +61,132 @@
         "tr": { "stringUnit": { "state": "translated", "value": "Önbellek kullanımı hesaplanıyor…" } }
       }
     },
+    "Ses": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Audio" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Ses" } }
+      }
+    },
+    "Videodaki altyazılar": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Subtitles from the video" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Videodaki altyazılar" } }
+      }
+    },
+    "Kapalı": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Kapalı" } }
+      }
+    },
+    "Desteklenmiyor": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not supported" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Desteklenmiyor" } }
+      }
+    },
+    "Okunuyor… %lld%%": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reading… %lld%%" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Okunuyor… %%%lld" } }
+      }
+    },
+    "zorunlu": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "forced" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "zorunlu" } }
+      }
+    },
+    "Parça %lld": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Track %lld" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Parça %lld" } }
+      }
+    },
+    "mono": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "mono" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "mono" } }
+      }
+    },
+    "stereo": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "stereo" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "stereo" } }
+      }
+    },
+    "%lld kanal": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld channels" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "%lld kanal" } }
+      }
+    },
+    "Ses ve altyazı parçaları": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Audio and subtitle tracks" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Ses ve altyazı parçaları" } }
+      }
+    },
+    "Ses parçası açılamadı: %@": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The audio track could not be played: %@" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Ses parçası açılamadı: %@" } }
+      }
+    },
+    "Altyazı parçası gösterilemedi: %@": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The subtitle track could not be shown: %@" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Altyazı parçası gösterilemedi: %@" } }
+      }
+    },
+    "Videodaki altyazı okunamadı: %@": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The subtitles in the video could not be read: %@" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Videodaki altyazı okunamadı: %@" } }
+      }
+    },
+    "Parçada satır yok": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The track has no lines" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Parçada satır yok" } }
+      }
+    },
+    "Videodaki altyazının yalnızca bir kısmı yüklendi: %@": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only part of the subtitles from the video was loaded: %@" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Videodaki altyazının yalnızca bir kısmı yüklendi: %@" } }
+      }
+    },
+    "Videodaki altyazı yüklenmedi: okunurken altyazı değişti. Parçayı yeniden seç.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The subtitles from the video were not loaded: the subtitles changed while they were read. Choose the track again." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Videodaki altyazı yüklenmedi: okunurken altyazı değişti. Parçayı yeniden seç." } }
+      }
+    },
+    "Videodaki altyazının yalnızca bir kısmı yüklendi: okunurken altyazı değişti. Parçayı yeniden seç.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only part of the subtitles from the video was loaded: the subtitles changed while they were read. Choose the track again." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Videodaki altyazının yalnızca bir kısmı yüklendi: okunurken altyazı değişti. Parçayı yeniden seç." } }
+      }
+    },
+    "Kalan Satırları Ekle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Add Remaining Lines" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Kalan Satırları Ekle" } }
+      }
+    },
+    "Altyazı Parçasını Yükle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Load Subtitle Track" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Altyazı Parçasını Yükle" } }
+      }
+    },
+    "yalnızca bir kısmı yüklendi": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "only partly loaded" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "yalnızca bir kısmı yüklendi" } }
+      }
+    },
     "Çeviri sağlayıcısı": {
       "localizations": {
         "en": {
