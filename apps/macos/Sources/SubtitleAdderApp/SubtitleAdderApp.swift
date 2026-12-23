@@ -108,7 +108,7 @@ private struct LayoutCommands: Commands {
             Button(L("Video aç…"), systemImage: "film") { chooseVideo?.perform() }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(chooseVideo == nil)
-            Button(L("Altyazı üret"), systemImage: "captions.bubble") { focused?.generate() }
+            Button(L("Altyazı üret"), systemImage: "captions.bubble") { focused?.requestGenerate() }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(focused.map { $0.video == nil || $0.isWorking || $0.workspace != .editor } ?? true)
             Button(L("Durdur"), systemImage: "stop.fill") { focused?.cancel() }

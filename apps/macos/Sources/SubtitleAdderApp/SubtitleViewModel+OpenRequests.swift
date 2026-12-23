@@ -7,7 +7,13 @@ struct PendingOpen {
     let stopsJob: Bool
     /// Edited lines, or a translation that was never saved, would be dropped.
     let losesEdits: Bool
+    /// The request generates the subtitle of the video on screen again instead of opening a file.
+    var regenerates = false
     let perform: @MainActor () -> Void
+
+    var title: String {
+        regenerates ? L("Altyazı yeniden üretilsin mi?") : L("Başka bir dosya açılsın mı?")
+    }
 
     /// The confirmation's text, saying what is actually at stake.
     var message: String {
@@ -94,13 +100,40 @@ extension SubtitleViewModel {
     /// Runs `open` now, or once the user has confirmed (`pendingOpen` shows the question; `confirmPendingOpen` and
     /// `cancelPendingOpen` answer it). `losing` are the sessions the open would destroy the work of; with none, or none
     /// that has anything at stake, it never asks. A newer request replaces one still waiting.
-    func requestOpen(losing sessions: [VideoSession], _ open: @escaping @MainActor () -> Void) {
+    func requestOpen(
+        losing sessions: [VideoSession], regenerates: Bool = false, _ open: @escaping @MainActor () -> Void
+    ) {
         guard let stake = Self.atStake(in: sessions) else {
             pendingOpen = nil
             open()
             return
         }
-        pendingOpen = PendingOpen(stopsJob: stake.stopsJob, losesEdits: stake.losesEdits, perform: open)
+        pendingOpen = PendingOpen(
+            stopsJob: stake.stopsJob, losesEdits: stake.losesEdits, regenerates: regenerates, perform: open
+        )
+    }
+
+    /// "Altyazı üret" as the user asks for it (the toolbar button, ⌘↩). A new run drops the lines and the undo history,
+    /// so it asks first when they hold unsaved edits. `generate(thenTranslate:)` itself never asks.
+    func requestGenerate(thenTranslate: Bool = false) {
+        // Text still being typed counts as an edit too.
+        commitDraft()
+        commitTranslationDraft()
+        let session = foreground
+        // Without a video, or while the playlist run owns it, nothing is generated, so there is nothing to ask about.
+        let replaces = session.video != nil && session.batchItemID == nil && session.hasUnsavedEdits
+        requestOpen(losing: replaces ? [session] : [], regenerates: true) { [self] in
+            request(.generate(thenTranslate: thenTranslate), on: session)
+        }
+    }
+
+    /// "Komple çevir" as the user asks for it. Lines without a video are only translated, which drops nothing.
+    func requestGenerateAndTranslate() {
+        if video == nil, !sentences.isEmpty {
+            generateAndTranslate()
+        } else {
+            requestGenerate(thenTranslate: true)
+        }
     }
 
     /// Opens a video (the picker, the sidebar), then runs `followUp`, e.g. starting the run the picker was asked for.

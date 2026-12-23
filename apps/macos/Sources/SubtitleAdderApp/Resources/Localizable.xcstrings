@@ -369,6 +369,22 @@
         }
       }
     },
+    "Altyazı yeniden üretilsin mi?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altyazı yeniden üretilsin mi?"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate the subtitles again?"
+          }
+        }
+      }
+    },
     "Arayüz dili": {
       "localizations": {
         "tr": {

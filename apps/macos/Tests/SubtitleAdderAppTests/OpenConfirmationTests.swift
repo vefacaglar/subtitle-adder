@@ -295,6 +295,58 @@ import Testing
         #expect(!vm.hasUnsavedEdits)
     }
 
+    // MARK: - Generating over edited lines
+
+    private func makeEditedModel() throws -> (SubtitleViewModel, UndoManager) {
+        let folder = try makeFolder()
+        let a = try touch("a.mp4", in: folder)
+        let vm = try makeModel()
+        let undo = UndoManager()
+        vm.undoManager = undo
+        vm.openVideo(a)
+        vm.sentences = [line(1, "Merhaba.")]
+        vm.setText("Selam.", for: vm.sentences[0].uid)
+        return (vm, undo)
+    }
+
+    @Test func generatingOverUnsavedEditsAsksAndCancellingChangesNothing() throws {
+        let (vm, undo) = try makeEditedModel()
+        let status = vm.status
+        for start in [{ vm.requestGenerate() }, { vm.requestGenerateAndTranslate() }] {
+            start()
+            let pending = try #require(vm.pendingOpen)
+            #expect(pending.regenerates && pending.losesEdits && !pending.stopsJob)
+            #expect(pending.title == "Altyazı yeniden üretilsin mi?")
+            #expect(!vm.isWorking && vm.job == nil)
+            vm.cancelPendingOpen()
+            #expect(vm.pendingOpen == nil && !vm.isWorking && vm.job == nil && vm.status == status)
+            #expect(vm.sentences.map(\.text) == ["Selam."] && vm.hasUnsavedEdits && undo.canUndo)
+        }
+        // "Devam": the run starts over the lines.
+        vm.requestGenerate()
+        vm.confirmPendingOpen()
+        #expect(vm.pendingOpen == nil && vm.isWorking && vm.sentences.isEmpty && !undo.canUndo)
+        vm.cancel()
+    }
+
+    @Test func generatingWithoutUnsavedEditsNeverAsks() throws {
+        let folder = try makeFolder()
+        let a = try touch("a.mp4", in: folder)
+        let vm = try makeModel()
+        vm.openVideo(a)
+        vm.sentences = [line(1, "Merhaba.")]
+        vm.requestGenerate()
+        #expect(vm.pendingOpen == nil && vm.isWorking)
+        vm.cancel()
+    }
+
+    @Test func programmaticGenerationNeverAsks() throws {
+        let (vm, _) = try makeEditedModel()
+        vm.generate()
+        #expect(vm.pendingOpen == nil && vm.isWorking)
+        vm.cancel()
+    }
+
     // MARK: - A subtitle without a video does not borrow the open one
 
     @Test func aSubtitleFromFinderWithoutACompanionClosesTheOpenVideoSoSavesGoToItsOwnFile() async throws {

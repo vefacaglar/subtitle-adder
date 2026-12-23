@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// The question for every way of opening a file (sidebar, platform card, picker, drop, Finder) that would stop a running
-/// job or drop edited lines. See `SubtitleViewModel.requestOpen`.
+/// job or drop edited lines, and for generating over edited lines. See `SubtitleViewModel.requestOpen`.
 private struct OpenConfirmation: ViewModifier {
     let vm: SubtitleViewModel
 
     func body(content: Content) -> some View {
         content.confirmationDialog(
-            L("Başka bir dosya açılsın mı?"),
+            vm.pendingOpen?.title ?? L("Başka bir dosya açılsın mı?"),
             isPresented: Binding(get: { vm.pendingOpen != nil }, set: { if !$0 { vm.cancelPendingOpen() } }),
             titleVisibility: .visible,
             presenting: vm.pendingOpen

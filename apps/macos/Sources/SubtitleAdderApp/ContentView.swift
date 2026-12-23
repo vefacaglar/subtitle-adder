@@ -347,7 +347,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!vm.canGenerateAndTranslate)
                     .help(L("Altyazıyı üret, seçili dile çevir ve otomatik kaydet"))
-                Button(L("Altyazı üret"), systemImage: "captions.bubble") { vm.generate() }
+                Button(L("Altyazı üret"), systemImage: "captions.bubble") { vm.requestGenerate() }
                     .labelStyle(.titleAndIcon)
                     .disabled(vm.video == nil)
                     .help(L("Videonun sesini metne çevirip altyazı çıkar (⌘↩)"))
@@ -408,7 +408,7 @@ struct ContentView: View {
     /// With neither a video nor lines there is nothing to run on, so "Komple çevir" asks for a video and runs on it.
     private func generateAndTranslate() {
         if vm.hasSourceForGenerateAndTranslate {
-            vm.generateAndTranslate()
+            vm.requestGenerateAndTranslate()
         } else {
             runAfterPicking = true
             pickingVideo = true
