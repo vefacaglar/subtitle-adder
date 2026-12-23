@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 //   stdin <file>     copy stdin to a file            cat           copy stdin to stdout
 //   drain            read and discard stdin          sleep <ms>    sleep
 //   pid <file>       write this process id           child <file>  start a sleeping child, write its id
+//   orphan <file>    like child, but without the engine's pipes, so the engine's output ends when the engine does
 //   exit <code>      exit immediately
 // "FakeEngine --sleep-child" just sleeps (the grandchild used to test process-tree kills).
 
@@ -58,6 +59,14 @@ foreach (var raw in File.ReadAllLines(args[0], utf8))
         case "child":
             var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--sleep-child") { UseShellExecute = false })!;
             File.WriteAllText(rest, child.Id.ToString());
+            break;
+        case "orphan":
+            var orphan = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--sleep-child")
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            })!;
+            File.WriteAllText(rest, orphan.Id.ToString());
             break;
         case "exit":
             return int.Parse(rest);

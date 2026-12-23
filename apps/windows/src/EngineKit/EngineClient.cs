@@ -310,10 +310,31 @@ public sealed class EngineClient : IEngineClient
             TryDelete(logPath);
             throw EngineException.Failed(EngineStrings.Get("Motor başlatılamadı: %@", language, error.Message));
         }
-        var run = new RunningEngine(process, logPath, log, language);
+        // Right after the start, before the engine starts any child: children join the job and inherit the priority.
+        var job = ProcessJob.TryAssign(process);
+        if (IsLongRunning(arguments[0])) LowerPriority(process);
+        var run = new RunningEngine(process, job, logPath, log, language);
         run.WriteInput(input);
         run.KillOn(cancellationToken);
         return run;
+    }
+
+    /// <summary>
+    /// The long compute runs, which use every core: they run below the app's priority so that playback and the UI stay
+    /// smooth. The short commands the user waits for keep the normal one.
+    /// </summary>
+    private static bool IsLongRunning(string command) => command is "transcribe" or "translate" or "extract-audio";
+
+    private static void LowerPriority(Process process)
+    {
+        try
+        {
+            process.PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            // It already exited, or the system refused: the engine then runs at the app's priority.
+        }
     }
 
     internal static void TryDelete(string path)
@@ -334,14 +355,16 @@ public sealed class EngineClient : IEngineClient
     private sealed class RunningEngine : IAsyncDisposable
     {
         private readonly Process _process;
+        private readonly ProcessJob? _job;
         private readonly string _logPath;
         private readonly Task _stderrCopy;
         private Task _stdinWrite = Task.CompletedTask;
         private CancellationTokenRegistration _cancellation;
 
-        public RunningEngine(Process process, string logPath, FileStream log, UILanguage language)
+        public RunningEngine(Process process, ProcessJob? job, string logPath, FileStream log, UILanguage language)
         {
             _process = process;
+            _job = job;
             _logPath = logPath;
             Language = language;
             var stderr = process.StandardError.BaseStream;
@@ -421,6 +444,7 @@ public sealed class EngineClient : IEngineClient
 
         /// <summary>
         /// Kills the engine and all its descendants (<c>uv run</c> spawns a Python child; Windows has no SIGTERM to forward).
+        /// The job also reaches what the process tree has lost: a <c>llama-server</c> whose parent already exited.
         /// </summary>
         public void Terminate()
         {
@@ -437,6 +461,7 @@ public sealed class EngineClient : IEngineClient
             catch (NotSupportedException)
             {
             }
+            _job?.Terminate();
         }
 
         public async Task<EngineException> FailureAsync(int status)
@@ -470,6 +495,7 @@ public sealed class EngineClient : IEngineClient
             await WaitQuietly(_stdinWrite, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             await WaitQuietly(_stderrCopy, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             TryDelete(_logPath);
+            _job?.Dispose();
             _process.Dispose();
         }
 
