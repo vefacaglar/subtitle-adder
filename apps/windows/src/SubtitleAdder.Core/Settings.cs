@@ -127,7 +127,7 @@ public sealed class JsonFileSettingsStore : InMemorySettingsStore, IDisposable
         _brokerSubscription = _broker.Subscribe(StateSyncTopics.Settings, OnBrokerEvent);
     }
     public static string DefaultPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubtitleAdder", "settings.json");
+        AppDataFolder.Root, "settings.json");
 
     public string FilePath { get; }
 

@@ -33,8 +33,7 @@ public sealed class EncryptedVideoCacheStore
     private static ReadOnlySpan<byte> MagicHeader => "SAVC0001"u8;
 
     public static string DefaultDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "SubtitleAdder",
+        AppDataFolder.Root,
         "VideoCache");
 
     public static EncryptedVideoCacheStore Shared { get; } = new();

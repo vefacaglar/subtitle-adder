@@ -158,8 +158,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         ?? Presets[^1];
 
     public static string DefaultFilePath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "SubtitleAdder",
+        AppDataFolder.Root,
         "translation-providers.json");
 
     public static TranslationProviderManager Shared { get; } = new();

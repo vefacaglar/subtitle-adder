@@ -82,8 +82,7 @@ public sealed class MediaLibraryIndex
     }
 
     public static string DefaultPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "SubtitleAdder",
+        AppDataFolder.Root,
         "media-index.json");
 
     public string FilePath { get; }

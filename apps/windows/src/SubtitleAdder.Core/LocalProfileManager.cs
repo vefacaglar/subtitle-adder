@@ -164,8 +164,7 @@ public sealed class LocalProfileManager : IDisposable
 
     /// <summary>Default storage path: <c>%LOCALAPPDATA%\SubtitleAdder\profiles.json</c>.</summary>
     public static string DefaultPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "SubtitleAdder",
+        AppDataFolder.Root,
         "profiles.json");
 
     /// <summary>Path to the compact auth header JSON file backing this manager.</summary>
