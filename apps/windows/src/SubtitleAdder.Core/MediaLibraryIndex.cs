@@ -53,17 +53,7 @@ public sealed record DirectorySnapshot(
 /// </summary>
 public sealed class MediaLibraryIndex
 {
-    public static readonly IReadOnlyList<string> SupportedExtensions =
-    [
-        ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".flv",
-        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
-    ];
-
-    private static readonly HashSet<string> SupportedExtensionSet = new(SupportedExtensions, StringComparer.OrdinalIgnoreCase);
-
-    private static readonly HashSet<string> AudioExtensionSet = new(
-        [".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"],
-        StringComparer.OrdinalIgnoreCase);
+    public static readonly IReadOnlyList<string> SupportedExtensions = MediaFileTypes.All;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -127,19 +117,9 @@ public sealed class MediaLibraryIndex
         }
     }
 
-    public static bool IsMediaFile(string? filePath)
-    {
-        if (string.IsNullOrWhiteSpace(filePath)) return false;
-        var ext = Path.GetExtension(filePath);
-        return !string.IsNullOrEmpty(ext) && SupportedExtensionSet.Contains(ext);
-    }
+    public static bool IsMediaFile(string? filePath) => MediaFileTypes.IsMedia(filePath);
 
-    public static bool IsAudioFile(string? filePath)
-    {
-        if (string.IsNullOrWhiteSpace(filePath)) return false;
-        var ext = Path.GetExtension(filePath);
-        return !string.IsNullOrEmpty(ext) && AudioExtensionSet.Contains(ext);
-    }
+    public static bool IsAudioFile(string? filePath) => MediaFileTypes.IsAudio(filePath);
 
     public static string FormatFileSize(long bytes)
     {

@@ -382,31 +382,7 @@ public sealed class BufferedVideoStream : Stream
         ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
     /// <summary>Returns the standard MIME content type for a media file path so Media Foundation selects the right demuxer.</summary>
-    public static string GetMimeType(string? filePath)
-    {
-        var ext = Path.GetExtension(filePath)?.ToLowerInvariant();
-        return ext switch
-        {
-            ".mp4" or ".m4v" => "video/mp4",
-            ".mkv" => "video/x-matroska",
-            ".webm" => "video/webm",
-            ".mov" => "video/quicktime",
-            ".avi" => "video/x-msvideo",
-            ".wmv" => "video/x-ms-wmv",
-            ".mpg" or ".mpeg" => "video/mpeg",
-            ".ts" or ".mts" or ".m2ts" => "video/mp2t",
-            ".3gp" => "video/3gpp",
-            ".flv" => "video/x-flv",
-            ".mp3" => "audio/mpeg",
-            ".wav" => "audio/wav",
-            ".m4a" => "audio/mp4",
-            ".aac" => "audio/aac",
-            ".flac" => "audio/flac",
-            ".ogg" or ".opus" => "audio/ogg",
-            ".wma" => "audio/x-ms-wma",
-            _ => "video/mp4",
-        };
-    }
+    public static string GetMimeType(string? filePath) => MediaFileTypes.MimeType(filePath);
 
     private CachedChunk GetOrLoadChunk(long chunkIndex, bool isForegroundRead)
     {

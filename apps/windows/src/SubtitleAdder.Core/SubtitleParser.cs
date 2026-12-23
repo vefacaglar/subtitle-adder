@@ -15,11 +15,7 @@ public static partial class SubtitleParser
 {
     public static readonly IReadOnlyList<string> Extensions = [".srt", ".vtt", ".ass", ".ssa", ".json"];
 
-    public static readonly IReadOnlyList<string> CompanionVideoExtensions =
-    [
-        ".mp4", ".mkv", ".mov", ".m4v", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".flv",
-        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
-    ];
+    public static readonly IReadOnlyList<string> CompanionVideoExtensions = MediaFileTypes.CompanionSearchOrder;
 
     private static readonly Regex TimingArrowRegex = new(
         @"^\s*(?<start>(?:\d{1,2}:)?\d{1,2}:\d{2}[,\.]\d{1,3})\s*-->\s*(?<end>(?:\d{1,2}:)?\d{1,2}:\d{2}[,\.]\d{1,3})",

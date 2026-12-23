@@ -1,12 +1,16 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using SubtitleAdder.Core;
 
 namespace SubtitleAdder;
 
 /// <summary>
 /// Registers Subtitle Adder in <c>HKEY_CURRENT_USER</c> (no administrator elevation required) as a video, audio, and
 /// subtitle handler so double-clicking a media file in Explorer or choosing "Open with" / Windows Default Apps launches
-/// Subtitle Adder directly.
+/// Subtitle Adder directly. The less common media types (<see cref="MediaFileTypes.OpenWithOnly"/>) only list the app as
+/// an "Open with" choice: no <c>Software\Classes\.&lt;ext&gt;</c> key is created or changed for them, because on Windows 11
+/// even an <c>OpenWithProgids</c> entry there replaces a machine-wide default nobody chose (another player's) with the
+/// "choose an app" prompt.
 /// </summary>
 public static class FileAssociationRegistrar
 {
@@ -15,11 +19,7 @@ public static class FileAssociationRegistrar
     public const string AppRegisteredName = "Subtitle Adder";
     private const string CapabilitiesRegistryPath = @"Software\SubtitleAdder\Capabilities";
 
-    public static readonly IReadOnlyList<string> MediaExtensions = (string[])
-    [
-        ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".flv",
-        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
-    ];
+    public static readonly IReadOnlyList<string> MediaExtensions = MediaFileTypes.Associated;
 
     public static readonly IReadOnlyList<string> SubtitleExtensions = (string[])
     [
@@ -39,8 +39,16 @@ public static class FileAssociationRegistrar
         }
     }
 
+    /// <summary>
+    /// An instance with its own data folder (tests, a build being tried out) must not point the user's associations at
+    /// itself or remove them.
+    /// </summary>
+    private static bool IsScratchInstance =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(AppDataFolder.OverrideVariable));
+
     public static void Register(string? exePath = null, string? iconPath = null)
     {
+        if (IsScratchInstance) return;
         exePath ??= Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "SubtitleAdder.exe");
         iconPath ??= File.Exists(WindowChrome.IconPath) ? WindowChrome.IconPath : $"{exePath},0";
         var command = $"\"{exePath}\" \"%1\"";
@@ -63,6 +71,7 @@ public static class FileAssociationRegistrar
             using (var typesKey = appKey.CreateSubKey("SupportedTypes"))
             {
                 foreach (var ext in MediaExtensions) typesKey.SetValue(ext, "");
+                foreach (var ext in MediaFileTypes.OpenWithOnly) typesKey.SetValue(ext, "");
                 foreach (var ext in SubtitleExtensions) typesKey.SetValue(ext, "");
             }
         }
@@ -75,6 +84,8 @@ public static class FileAssociationRegistrar
             capKey.SetValue("ApplicationIcon", iconPath);
             using var assocKey = capKey.CreateSubKey("FileAssociations");
             foreach (var ext in MediaExtensions) assocKey.SetValue(ext, MediaProgId);
+            // Declares the ability only: Settings > Default apps can offer the app, nothing becomes its default.
+            foreach (var ext in MediaFileTypes.OpenWithOnly) assocKey.SetValue(ext, MediaProgId);
             foreach (var ext in SubtitleExtensions) assocKey.SetValue(ext, SubtitleProgId);
         }
 
@@ -83,7 +94,7 @@ public static class FileAssociationRegistrar
             regApps.SetValue(AppRegisteredName, CapabilitiesRegistryPath);
         }
 
-        // Register OpenWithProgids for each extension.
+        // Register OpenWithProgids for each extension the app is fully registered for.
         foreach (var ext in MediaExtensions)
         {
             RegisterExtension(ext, MediaProgId);
@@ -98,6 +109,7 @@ public static class FileAssociationRegistrar
 
     public static void Unregister()
     {
+        if (IsScratchInstance) return;
         foreach (var ext in MediaExtensions) UnregisterExtension(ext, MediaProgId);
         foreach (var ext in SubtitleExtensions) UnregisterExtension(ext, SubtitleProgId);
 
