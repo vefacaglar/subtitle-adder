@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, native-old]
+    branches: [main, native-old, "ci/**"]
   pull_request:
   workflow_dispatch:
 
