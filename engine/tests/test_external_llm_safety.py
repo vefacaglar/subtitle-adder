@@ -15,6 +15,10 @@ from subtitle_engine.models import ModelError
 KEY = "sk-test-secret-key-123"
 KEY_ERROR_TR = "API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin."
 KEY_ERROR_EN = "The API key is not sent over an unencrypted (http) connection; enter the address with https://."
+UNRESOLVED_TR = (
+    "mac-studio.local yerel ağda bulunamadı (mDNS yanıt vermedi); API anahtarı doğrulanmamış bir adrese "
+    "gönderilmez. Sunucunun IP adresini girin."
+)
 
 LOCAL_HOSTS = [
     "localhost", "LOCALHOST", "app.localhost", "127.0.0.1", "127.1", "0x7f.1", "2130706433", "[::1]", "::1",
@@ -70,7 +74,7 @@ class FakeHttpResponse:
     def __exit__(self, *args):
         return False
 
-    def read(self) -> bytes:
+    def read(self, size=-1) -> bytes:
         return json.dumps(self._payload).encode("utf-8")
 
 
@@ -87,6 +91,10 @@ def recording_urlopen(monkeypatch) -> list:
 
     monkeypatch.setattr(translate.urllib.request, "urlopen", fake_urlopen)
     return requests
+
+
+def mdns_answers(url, allow_scan=True):
+    return url.replace("mac-studio.local", "192.168.1.77")
 
 
 def forbid_requests(monkeypatch):
@@ -142,7 +150,7 @@ def test_api_key_over_plain_http_is_refused_from_the_environment_through_the_cli
     ],
 )
 def test_api_key_is_sent_over_https_or_to_the_local_network(monkeypatch, url):
-    monkeypatch.setattr(translate, "_resolve_lan_url", lambda u, **kwargs: u)
+    monkeypatch.setattr(translate, "_resolve_lan_url", mdns_answers)
     requests = recording_urlopen(monkeypatch)
     translator = translate.LlamaTranslator("madlad-3b", external_url=url, external_model="m", external_api_key=KEY)
 
@@ -226,7 +234,7 @@ def test_complete_asks_for_a_scan_only_without_a_key(monkeypatch, key, allow_sca
 
     def resolve(url, allow_scan=True):
         seen.append(allow_scan)
-        return url
+        return mdns_answers(url)
 
     monkeypatch.setattr(translate, "_resolve_lan_url", resolve)
     recording_urlopen(monkeypatch)
@@ -236,7 +244,7 @@ def test_complete_asks_for_a_scan_only_without_a_key(monkeypatch, key, allow_sca
 
     translator._complete(MESSAGES)
 
-    assert seen == [allow_scan]
+    assert seen and set(seen) == {allow_scan}
 
 
 def test_a_failed_mdns_lookup_with_a_key_makes_no_probe_connection(monkeypatch):
@@ -248,9 +256,10 @@ def test_a_failed_mdns_lookup_with_a_key_makes_no_probe_connection(monkeypatch):
         "madlad-3b", external_url="http://mac-studio.local:1234", external_model="m", external_api_key=KEY
     )
 
-    translator._complete(MESSAGES)
+    with pytest.raises(ModelError) as refused:
+        translator._complete(MESSAGES)
 
-    assert [r.full_url for r in requests] == ["http://mac-studio.local:1234/v1/chat/completions"]  # unchanged address
+    assert str(refused.value) == UNRESOLVED_TR and requests == []
 
 
 def test_probing_only_opens_connections_and_sends_no_bytes(monkeypatch):
@@ -632,3 +641,152 @@ def test_check_external_llm_returns_the_chat_url():
 def test_a_hostless_address_still_gets_the_address_error():
     with pytest.raises(ModelError, match="Harici LLM sunucusu adresi boş olamaz."):
         translate.check_external_llm("http://", KEY)
+
+
+# ---- an unresolved `.local` name never receives the key ----------------------------------------------------
+
+
+@pytest.mark.parametrize("url", ["http://mac-studio.local:1234", "http://MAC-STUDIO.local.:1234"])
+def test_an_unresolved_local_name_gets_no_key_from_discovery_or_chat(monkeypatch, url):
+    unresolvable_mdns(monkeypatch)
+    forbid_requests(monkeypatch)
+    translator = translate.LlamaTranslator("madlad-3b", external_url=url, external_api_key=KEY)
+
+    for call in (translator._discover_external_model, lambda: translator._complete(MESSAGES)):
+        with pytest.raises(ModelError, match="mDNS"):
+            call()
+    monkeypatch.setenv(i18n.ENV_VAR, "en")
+    with pytest.raises(ModelError, match="could not be found on the local network"):
+        translator._complete(MESSAGES)
+
+
+def test_discovery_with_a_key_resolves_the_local_name_first(monkeypatch):
+    monkeypatch.setattr(translate, "_resolve_lan_url", mdns_answers)
+    requests = recording_urlopen(monkeypatch)
+    translator = translate.LlamaTranslator(
+        "madlad-3b", external_url="http://mac-studio.local:1234", external_api_key=KEY
+    )
+
+    translator._discover_external_model()
+
+    assert [r.full_url for r in requests] == ["http://192.168.1.77:1234/v1/models"]
+    # The checkpoint identity is built from this address, so it must not change with the server's IP.
+    assert translator._external_chat_url == "http://mac-studio.local:1234/v1/chat/completions"
+
+
+def test_an_unresolved_local_name_without_a_key_or_over_https_is_still_requested(monkeypatch):
+    unresolvable_mdns(monkeypatch)
+    monkeypatch.setattr(translate, "_discover_lan_server_ip", lambda port: None)
+    requests = recording_urlopen(monkeypatch)
+
+    for url, key in (("http://mac-studio.local:1234", None), ("https://mac-studio.local:1234", KEY)):
+        translate.LlamaTranslator("madlad-3b", external_url=url, external_model="m", external_api_key=key)._complete(MESSAGES)
+
+    assert [r.get_header("Authorization") for r in requests] == [None, f"Bearer {KEY}"]
+
+
+def test_a_redirect_from_https_to_an_unresolved_local_name_over_http_drops_the_key():
+    redirected = redirect("https://mac-studio.local/v1/models", "http://mac-studio.local/v1/models")
+
+    assert redirected.get_header("Authorization") is None
+
+
+# ---- real sockets: redirects in offline mode, proxies, response size ---------------------------------------
+
+
+def replying(status: int = 200, body: bytes = b"", headers: dict[str, str] | None = None, seen: list | None = None):
+    """A handler that answers every GET and POST the same way and records the request targets."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if seen is not None:
+                seen.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+@pytest.mark.parametrize("target", ["http://203.0.113.9/v1/chat/completions", "https://api.example.com/v1/models"])
+def test_offline_mode_blocks_a_redirect_from_the_lan_to_the_internet(real_http, monkeypatch, target):
+    monkeypatch.setenv(models.OFFLINE_ENV_VAR, "1")
+    real_connection = socket.create_connection
+
+    def loopback_only(address, *args, **kwargs):
+        assert address[0] == "127.0.0.1", f"offline mode connected to {address}"
+        return real_connection(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", loopback_only)
+    server, port = serve(replying(302, headers={"Location": target}))
+    try:
+        translator = translate.LlamaTranslator("madlad-3b", external_url=f"http://127.0.0.1:{port}", external_model="m")
+        with pytest.raises(ModelError, match="Çevrimdışı mod açık"):
+            translator._complete(MESSAGES)
+    finally:
+        server.shutdown()
+
+
+def test_offline_mode_follows_a_redirect_within_the_local_network(real_http, monkeypatch):
+    monkeypatch.setenv(models.OFFLINE_ENV_VAR, "1")
+    target, target_port = serve(replying(body=json.dumps(CHAT_REPLY).encode()))
+    origin, origin_port = serve(replying(303, headers={"Location": f"http://localhost:{target_port}/reply"}))
+    try:
+        translator = translate.LlamaTranslator(
+            "madlad-3b", external_url=f"http://127.0.0.1:{origin_port}", external_model="m"
+        )
+        assert translator._complete(MESSAGES) == "[1] Merhaba!"
+    finally:
+        origin.shutdown()
+        target.shutdown()
+
+
+def test_local_requests_skip_the_proxy_and_internet_requests_use_it(monkeypatch):
+    through_proxy: list[str] = []
+    direct: list[str] = []
+    proxy, proxy_port = serve(replying(body=json.dumps(CHAT_REPLY).encode(), seen=through_proxy))
+    server, port = serve(replying(body=json.dumps(CHAT_REPLY).encode(), seen=direct))
+    for name in ("NO_PROXY", "no_proxy", "REQUEST_METHOD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(translate, "_key_safe_opener_installed", False)
+    try:
+        for url in (f"http://127.0.0.1:{port}", "http://llm.example.invalid"):
+            translate.LlamaTranslator("madlad-3b", external_url=url, external_model="m")._complete(MESSAGES)
+    finally:
+        proxy.shutdown()
+        server.shutdown()
+
+    assert direct == ["/v1/chat/completions"]
+    assert through_proxy == ["http://llm.example.invalid/v1/chat/completions"]
+
+
+def test_an_oversized_chat_reply_fails_the_request(real_http, monkeypatch):
+    monkeypatch.setattr(translate, "_MAX_CHAT_RESPONSE_BYTES", 1024 * 1024)
+    server, port = serve(replying(body=b" " * (1024 * 1024 + 1)))
+    try:
+        translator = translate.LlamaTranslator("madlad-3b", external_url=f"http://127.0.0.1:{port}", external_model="m")
+        with pytest.raises(ModelError, match="1 MiB sınırını aşıyor"):
+            translator._complete(MESSAGES)
+    finally:
+        server.shutdown()
+
+
+def test_an_oversized_model_list_is_ignored(real_http, monkeypatch):
+    monkeypatch.setattr(translate, "_MAX_DISCOVERY_RESPONSE_BYTES", 16)
+    server, port = serve(replying(body=json.dumps({"data": [{"id": "remote-model"}]}).encode()))
+    try:
+        translator = translate.LlamaTranslator("madlad-3b", external_url=f"http://127.0.0.1:{port}")
+        assert translator._discover_external_model() == "madlad-3b"
+    finally:
+        server.shutdown()

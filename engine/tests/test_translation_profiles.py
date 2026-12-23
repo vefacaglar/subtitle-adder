@@ -87,7 +87,7 @@ def test_http_options_match_model_and_server_not_toolbar_selection(monkeypatch, 
         def __exit__(self, *args):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             message = {"content": "[1] Merhaba."}
             return json.dumps({"message": message} if ollama else {"choices": [{"message": message}]}).encode()
 
@@ -136,7 +136,7 @@ def test_local_qwen_uses_catalog_profile_without_external_server(monkeypatch):
         def __exit__(self, *args):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return b'{"choices":[{"message":{"content":"[1] hello"}}]}'
 
     def urlopen(request, timeout):

@@ -362,7 +362,7 @@ def test_external_llm_skips_local_model_download_and_posts_to_remote_server(monk
         def __exit__(self, *args):
             return False
 
-        def read(self) -> bytes:
+        def read(self, size=-1) -> bytes:
             return json.dumps(
                 {"choices": [{"message": {"content": "[1] Merhaba M1 Max!"}}]}
             ).encode("utf-8")
@@ -398,7 +398,7 @@ def test_external_llm_api_key_attaches_bearer_header_and_retries_without_chat_te
         def __exit__(self, *args):
             return False
 
-        def read(self) -> bytes:
+        def read(self, size=-1) -> bytes:
             return json.dumps(
                 {"choices": [{"message": {"content": "[1] Merhaba OpenCode Go!"}}]}
             ).encode("utf-8")
@@ -520,7 +520,7 @@ def test_deepseek_subtitles_disable_thinking_only_on_supported_gateways(monkeypa
     class Response:
         def __enter__(self): return self
         def __exit__(self, *args): return False
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"choices": [{"finish_reason": "stop", "message": {
                 "content": "[1] Merhaba.", "reasoning_content": "private reasoning text"
             }}]}).encode()
@@ -552,7 +552,7 @@ def test_pending_request_reports_wait_then_completion(monkeypatch):
     class Response:
         def __enter__(self): return self
         def __exit__(self, *args): return False
-        def read(self):
+        def read(self, size=-1):
             assert waited.wait(2), "pending request should report that it is waiting"
             return b'{"choices":[{"finish_reason":"stop","message":{"content":"[1] Merhaba."}}]}'
 

@@ -137,6 +137,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "tr": "API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin.",
         "en": "The API key is not sent over an unencrypted (http) connection; enter the address with https://.",
     },
+    "external_llm_key_unresolved_local": {
+        "tr": "{host} yerel ağda bulunamadı (mDNS yanıt vermedi); API anahtarı doğrulanmamış bir adrese gönderilmez. Sunucunun IP adresini girin.",
+        "en": "{host} could not be found on the local network (no mDNS answer); the API key is not sent to an unverified address. Enter the server's IP address.",
+    },
+    "external_llm_response_too_large": {
+        "tr": "Sunucunun yanıtı {limit} MiB sınırını aşıyor.",
+        "en": "The server's response exceeds the {limit} MiB limit.",
+    },
     "offline_external_llm": {
         "tr": "Çevrimdışı mod açık: çeviri internetteki bir sağlayıcıya ({host}) gönderilemez. Çevrimdışı modu kapatın ya da yerel bir model/sunucu seçin.",
         "en": "Offline mode is on: translation can't be sent to an internet provider ({host}). Turn offline mode off or choose a local model/server.",

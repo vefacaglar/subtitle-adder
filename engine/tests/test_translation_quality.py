@@ -127,7 +127,7 @@ def test_http_truncated_translation_is_retried_not_published(monkeypatch, ollama
         def __exit__(self, *args):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             truncated = len(calls) == 1
             message = {"content": "[1] Yarın size" if truncated else "[1] Yarın size haber vereceğiz."}
             payload = (

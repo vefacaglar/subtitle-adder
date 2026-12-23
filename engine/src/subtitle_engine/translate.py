@@ -11,6 +11,7 @@ to the server configured by the user.
 import atexit
 import contextlib
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -44,6 +45,9 @@ EXTERNAL_LLM_API_KEY_ENV_VAR = "SUBTITLE_ENGINE_EXTERNAL_LLM_API_KEY"
 # https://opencode.ai/v2/docs/console/go/ — chat and model discovery have separate routes.
 OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 _HTTP_TRACE_INTERVAL = 15.0
+# Largest response bodies read into memory; a server sending more fails the request.
+_MAX_CHAT_RESPONSE_BYTES = 64 * 1024 * 1024
+_MAX_DISCOVERY_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 def _translation_diagnostic(event: str, **fields) -> None:
@@ -209,29 +213,67 @@ def check_external_llm(raw_url: str, api_key: str | None = None) -> str:
     return chat_url
 
 
+def _is_local_name(url: str) -> bool:
+    """Is the host a `.local` name (not yet replaced by an address)?"""
+    return (_url_host(url) or "").rstrip(".").lower().endswith(".local")
+
+
+def _is_unresolved_local_http(url: str) -> bool:
+    """Plain http to a `.local` name: mDNS did not answer (or only with IPv6), so urllib would look the name up
+    again and send to an address nobody checked. Over https the certificate check covers that."""
+    return url.lower().startswith("http://") and _is_local_name(url)
+
+
 class _KeySafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """urllib copies every request header onto a redirected request; the API key must not follow it elsewhere."""
+    """urllib copies every request header onto a redirected request; the API key must not follow it elsewhere,
+    and in strict offline mode the request itself must not leave the local network."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is not None:
-            same_host = (_url_host(req.full_url) or "").lower() == (_url_host(redirected.full_url) or "").lower()
-            if not same_host or not api_key_transport_allowed(redirected.full_url):
+            host = _url_host(redirected.full_url)
+            if models.offline_requested() and not is_local_network_host(host):
+                raise ModelError(t("offline_external_llm", host=host or redirected.full_url))
+            same_host = (_url_host(req.full_url) or "").lower() == (host or "").lower()
+            if (not same_host or not api_key_transport_allowed(redirected.full_url)
+                    or _is_unresolved_local_http(redirected.full_url)):
                 for name in [name for name in redirected.headers if name.lower() == "authorization"]:
                     del redirected.headers[name]
+            if isinstance(fp, http.client.HTTPResponse):
+                fp.close()  # urllib would otherwise read the whole redirect body, however large
         return redirected
+
+
+class _LanDirectProxyHandler(urllib.request.ProxyHandler):
+    """The environment's (or Windows') proxy, except for the local network: LAN requests stay on the LAN."""
+
+    def proxy_open(self, req, proxy, type):
+        if is_local_network_host(_url_host(req.full_url)):
+            return None
+        return super().proxy_open(req, proxy, type)
 
 
 _key_safe_opener_installed = False
 
 
-def _urlopen(req: urllib.request.Request, timeout: float):
-    """`urllib.request.urlopen` with the key-safe redirect handler (installed once, process-wide)."""
+def _install_opener() -> None:
+    """Gives `urllib.request.urlopen` the handlers above (once, process-wide)."""
     global _key_safe_opener_installed
     if not _key_safe_opener_installed:
-        urllib.request.install_opener(urllib.request.build_opener(_KeySafeRedirectHandler))
+        urllib.request.install_opener(urllib.request.build_opener(_LanDirectProxyHandler(), _KeySafeRedirectHandler))
         _key_safe_opener_installed = True
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    _install_opener()
     return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _read_capped(resp, limit: int) -> bytes:
+    body = resp.read(limit + 1)
+    if len(body) > limit:
+        raise ModelError(t("external_llm_response_too_large", limit=limit // (1024 * 1024)))
+    return body
 
 
 def _external_models_url(chat_url: str) -> str | None:
@@ -289,7 +331,7 @@ def _resolve_lan_url(url: str, allow_scan: bool = True) -> str:
         parsed = urlparse(url)
         host = parsed.hostname
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        if not host or not host.lower().endswith(".local"):
+        if not host or not host.rstrip(".").lower().endswith(".local"):
             return url
         try:
             infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
@@ -919,6 +961,7 @@ class LlamaTranslator:
         except OSError as exc:
             raise ModelError(t("llama_unavailable", error=str(exc))) from exc
 
+        _install_opener()  # a loopback probe must not go through a proxy
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + 90.0
         while time.monotonic() < deadline:
@@ -982,6 +1025,9 @@ class LlamaTranslator:
         if self._external_api_key and self._external_chat_url is not None:
             if not api_key_transport_allowed(url or self._external_chat_url):
                 raise ModelError(t("external_llm_key_insecure"))
+            if _is_unresolved_local_http(url or self._external_chat_url):
+                host = _url_host(url or self._external_chat_url)
+                raise ModelError(t("external_llm_key_unresolved_local", host=host))
             headers["Authorization"] = f"Bearer {self._external_api_key}"
         if self._external_chat_url and _is_opencode_go_url(self._external_chat_url):
             headers["x-opencode-session"] = self._session_id
@@ -991,13 +1037,17 @@ class LlamaTranslator:
         if self._resolved_external_model:
             return self._resolved_external_model
         if self._external_chat_url:
-            models_url = _external_models_url(self._external_chat_url)
+            chat_url = self._external_chat_url
+            if self._external_api_key and _is_unresolved_local_http(chat_url):
+                # The key needs a checked address. Kept local: the checkpoint identity uses the configured name.
+                chat_url = _resolve_lan_url(chat_url, allow_scan=False)
+            models_url = _external_models_url(chat_url)
             if models_url:
                 headers = self._request_headers(models_url)  # outside the try: a refused key must not be swallowed
                 try:
                     req = urllib.request.Request(models_url, headers=headers, method="GET")
                     with _urlopen(req, timeout=2.5) as resp:
-                        payload = json.loads(resp.read().decode("utf-8"))
+                        payload = json.loads(_read_capped(resp, _MAX_DISCOVERY_RESPONSE_BYTES).decode("utf-8"))
                     items = payload.get("data") or payload.get("models") or []
                     if isinstance(items, list) and items:
                         first = items[0]
@@ -1030,7 +1080,7 @@ class LlamaTranslator:
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
             with _urlopen(req, timeout=300.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                data = json.loads(_read_capped(resp, _MAX_CHAT_RESPONSE_BYTES).decode("utf-8"))
             choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message") or data.get("message") or {}
             finish = choice.get("finish_reason") or data.get("done_reason")
