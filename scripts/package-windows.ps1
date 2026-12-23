@@ -4,13 +4,13 @@
 Packages Subtitle Adder for Windows: the WinUI 3 app (self-contained) + the PyInstaller (onedir) engine.
 
 .DESCRIPTION
-    pwsh scripts/package-windows.ps1 [-SkipEngineBuild] [-SmokeTest] [-Zip] [-Version 0.2.0]
+    pwsh scripts/package-windows.ps1 [-SkipEngineBuild] [-SmokeTest] [-Zip] [-Version 1.2.0-rc1]
 
 Output: build\Subtitle Adder\SubtitleAdder.exe with build\Subtitle Adder\subtitle-engine\subtitle-engine.exe next to
 it (EngineCommand.Locate's packaged path). Builds for win-x64 only.
 
 Environment variables:
-  VERSION               Version (default: <Version> of SubtitleAdder.csproj); -Version wins.
+  VERSION               Version (default: the VERSION file at the repository root); -Version wins.
   SIGN_CERT_THUMBPRINT  SHA-1 thumbprint of a code-signing certificate in the certificate store. If set and signtool
                         is found (PATH or the Windows SDK), the app's and the engine's own binaries are Authenticode
                         signed; otherwise signing is skipped.
@@ -77,9 +77,9 @@ function Find-SignTool {
 }
 
 if (-not $Version) { $Version = $env:VERSION }
-if (-not $Version) { $Version = ([xml](Get-Content $AppProject)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1 }
-if (-not $Version) { $Version = '0.1.0' }
-# Assembly versions must be numeric (0.2.0-rc1 -> 0.2.0); the full string stays the informational version.
+if (-not $Version) { $Version = (Get-Content (Join-Path $Root 'VERSION') -Raw).Trim() }
+if ($Version -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$') { throw "Invalid version '$Version' (expected X.Y.Z or X.Y.Z-suffix)." }
+# Assembly versions must be numeric (1.2.0-rc1 -> 1.2.0); the full string stays the informational version.
 $NumericVersion = ($Version -split '[-+]')[0]
 
 Log "1/5 Publishing app (dotnet publish, Release, win-x64, self-contained, $Version)"
