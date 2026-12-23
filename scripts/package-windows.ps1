@@ -87,7 +87,7 @@ if (Test-Path $Publish) { Remove-Item $Publish -Recurse -Force }
 dotnet publish $AppProject -c Release -r win-x64 --self-contained true -o $Publish `
     -p:Version=$NumericVersion -p:InformationalVersion=$Version -nologo
 if (-not (Test-Path (Join-Path $Publish 'SubtitleAdder.exe'))) { throw "dotnet publish produced no SubtitleAdder.exe in $Publish." }
-# An unpackaged WinUI publish (.NET 10 + WinAppSDK 1.8) leaves out the app's own SubtitleAdder.pri and compiled XAML
+# An unpackaged WinUI publish (.NET 11 + WinAppSDK 1.8) leaves out the app's own SubtitleAdder.pri and compiled XAML
 # (*.xbf), which the build output has; without them the app crashes in Microsoft.UI.Xaml.dll at startup (0xc000027b).
 $outDir = dotnet msbuild $AppProject -nologo -getProperty:OutDir -p:Configuration=Release -p:RuntimeIdentifier=win-x64
 $outDir = Join-Path (Split-Path $AppProject) $outDir.Trim()

@@ -119,7 +119,7 @@ public sealed partial class MainWindow : Window
         };
         FileExplorerPane.AddToPlaylistRequested += path =>
         {
-            Vm.AddToPlaylist([path]);
+            Vm.AddToPlaylist((string[])[path]);
             SwitchMode(WorkspaceTab.Playlist);
         };
 
@@ -482,7 +482,7 @@ public sealed partial class MainWindow : Window
 
         Fill(FormatBox, SubtitleFormats.All.Select(f => (f.RawValue().ToUpperInvariant(), true)),
             IndexOf(SubtitleFormats.All, f => f == Vm.ExportFormat), refill);
-        Fill(ExportLanguageBox, [(L("Orijinal"), true), (Vm.ExportTranslatedTitle, Vm.HasTranslations)],
+        Fill(ExportLanguageBox, ((string, bool)[])[(L("Orijinal"), true), (Vm.ExportTranslatedTitle, Vm.HasTranslations)],
             Vm.ExportLanguage == ExportLanguage.Translated ? 1 : 0, refill);
 
         ToolTipService.SetToolTip(NoticePanel, SubtitleViewModel.ModelNoticeHelp);

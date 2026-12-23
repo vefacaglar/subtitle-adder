@@ -26,7 +26,7 @@ public static unsafe class SystemFonts
         }
         catch (Exception error) when (error is COMException or DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
         {
-            return ["Arial", "Calibri", "Consolas", "Segoe UI", "Segoe UI Variable", "Tahoma", "Times New Roman", "Verdana"];
+            return (string[])["Arial", "Calibri", "Consolas", "Segoe UI", "Segoe UI Variable", "Tahoma", "Times New Roman", "Verdana"];
         }
     }
 
@@ -76,7 +76,7 @@ public static unsafe class SystemFonts
             Release(factory);
         }
         if (names.Count == 0) throw new InvalidOperationException("no fonts");
-        return [.. names];
+        return (string[])[.. names];
     }
 
     /// <summary>The en-us name when present (that is what XAML FontFamily accepts everywhere), else the first one.</summary>

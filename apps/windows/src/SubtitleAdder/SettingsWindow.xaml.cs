@@ -155,9 +155,9 @@ public sealed partial class SettingsWindow : Window
 
         Fill(ThemeBox, ThemeChoices.All.Select(t => t.Title()), IndexOf(ThemeChoices.All, t => t == _appearance.Theme), refill);
         var families = SystemFonts.Families;
-        Fill(UiFontBox, [L("Sistem"), .. families],
+        Fill(UiFontBox, (string[])[L("Sistem"), .. families],
             _appearance.UiFontFamily.Length == 0 ? 0 : IndexOf(families, f => f == _appearance.UiFontFamily) is var uiIndex and >= 0 ? uiIndex + 1 : 0, refill);
-        Fill(FontBox, [L("Sistem"), .. families],
+        Fill(FontBox, (string[])[L("Sistem"), .. families],
             _appearance.FontFamily.Length == 0 ? 0 : IndexOf(families, f => f == _appearance.FontFamily) is var i and >= 0 ? i + 1 : 0, refill);
         Fill(BackgroundBox, OverlayBackgrounds.All.Select(b => b.Title()), IndexOf(OverlayBackgrounds.All, b => b == _appearance.Background), refill);
 

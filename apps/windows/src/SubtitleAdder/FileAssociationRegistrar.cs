@@ -15,13 +15,13 @@ public static class FileAssociationRegistrar
     public const string AppRegisteredName = "Subtitle Adder";
     private const string CapabilitiesRegistryPath = @"Software\SubtitleAdder\Capabilities";
 
-    public static readonly IReadOnlyList<string> MediaExtensions =
+    public static readonly IReadOnlyList<string> MediaExtensions = (string[])
     [
         ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".flv",
         ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
     ];
 
-    public static readonly IReadOnlyList<string> SubtitleExtensions =
+    public static readonly IReadOnlyList<string> SubtitleExtensions = (string[])
     [
         ".srt", ".vtt", ".ass", ".ssa",
     ];
