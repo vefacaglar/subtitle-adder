@@ -49,6 +49,12 @@
         }
       }
     },
+    "Hemen uygulanır. Altyazı yazı tipinden bağımsızdır.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Applies immediately. Independent of the subtitle font." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Hemen uygulanır. Altyazı yazı tipinden bağımsızdır." } }
+      }
+    },
     "Önbellek kullanımı hesaplanıyor…": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Calculating cache usage…" } },

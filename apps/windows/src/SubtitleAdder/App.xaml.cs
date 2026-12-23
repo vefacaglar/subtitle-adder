@@ -91,27 +91,12 @@ public partial class App : Application
         var ui = new SynchronizationContextDispatcher();
         LocalizedStrings.Shared.Dispatcher = ui;
         Appearance = new AppearanceSettings(Settings);
-        UiFont = new FontFamily(string.IsNullOrWhiteSpace(Appearance.UiFontFamily)
-            ? "XamlAutoFontFamily" : Appearance.UiFontFamily);
-        // Override text before windows/control templates are created; leave symbol/icon fonts alone.
-        Resources["ContentControlThemeFontFamily"] = UiFont;
-        // WinUI's named text styles set XamlAutoFontFamily directly rather than using the control font
-        // resource. Wrap them without mutating sealed styles, preserving their sizes/weights/margins.
-        foreach (var key in new[]
+        UiFont = UiFontResources.Create(Appearance.UiFontFamily);
+        UiFontResources.Install(Resources, UiFont);
+        Appearance.PropertyChanged += (_, e) =>
         {
-            "BaseTextBlockStyle", "HeaderTextBlockStyle", "SubheaderTextBlockStyle", "TitleTextBlockStyle",
-            "SubtitleTextBlockStyle", "BodyTextBlockStyle", "CaptionTextBlockStyle", "BodyStrongTextBlockStyle",
-            "BodyLargeTextBlockStyle", "BodyLargeStrongTextBlockStyle", "TitleLargeTextBlockStyle",
-            "DisplayTextBlockStyle", "SectionHeaderStyle", "SecondaryTextStyle",
-        })
-        {
-            if (Resources.TryGetValue(key, out var resource) && resource is Style original)
-            {
-                var style = new Style { TargetType = typeof(TextBlock), BasedOn = original };
-                style.Setters.Add(new Setter(TextBlock.FontFamilyProperty, UiFont));
-                Resources[key] = style;
-            }
-        }
+            if (e.PropertyName == nameof(AppearanceSettings.UiFontFamily)) ChangeUiFont();
+        };
         Catalog = ModelCatalog.Default();
         ViewModel = new SubtitleViewModel(Catalog, Settings, ui);
         Providers = TranslationProviderManager.Shared;
@@ -197,6 +182,14 @@ public partial class App : Application
         {
             // Ignore background startup discovery errors.
         }
+    }
+
+    private void ChangeUiFont()
+    {
+        var previous = UiFont;
+        UiFont = UiFontResources.Create(Appearance.UiFontFamily);
+        UiFontResources.Change(Resources, previous, UiFont,
+            new Window?[] { _window, _settingsWindow }.Select(w => w?.Content).OfType<FrameworkElement>());
     }
 
     /// <summary>Opens Settings (one window), optionally on a page.</summary>

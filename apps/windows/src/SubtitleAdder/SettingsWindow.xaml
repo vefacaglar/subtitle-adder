@@ -369,7 +369,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
                                     <TextBlock loc:Localize.Text="Arayüz yazı tipi" Style="{StaticResource CardTitleStyle}" />
-                                    <TextBlock loc:Localize.Text="Uygulamayı yeniden açınca uygulanır. Altyazı yazı tipinden bağımsızdır."
+                                    <TextBlock loc:Localize.Text="Hemen uygulanır. Altyazı yazı tipinden bağımsızdır."
                                                Style="{StaticResource SecondaryTextStyle}" />
                                 </StackPanel>
                                 <ComboBox x:Name="UiFontBox" Grid.Column="1" Style="{StaticResource CardControlStyle}" MaxDropDownHeight="420"
