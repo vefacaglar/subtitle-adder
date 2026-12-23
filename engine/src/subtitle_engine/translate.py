@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from . import models
+from . import models, termination
 from .i18n import t
 from .models import ModelError, Sentence
 from .translation_profiles import LANGUAGE_NAMES, build_hy_mt_prompt, profile_for_model
@@ -873,8 +873,9 @@ class LlamaTranslator:
             if server is None:
                 raise ModelError(t("offline_missing_llama"))
             self._server_path = server
-            self._start_server(gpu_layers=0 if device == "cpu" else 99)
+            # Before the start: it waits up to 90 s for /health with the child already running.
             atexit.register(self.close)
+            self._start_server(gpu_layers=0 if device == "cpu" else 99)
 
     def _start_server(self, gpu_layers: int) -> None:
         self.close()
@@ -903,19 +904,21 @@ class LlamaTranslator:
             # Never use subprocess.PIPE for stderr without a reader thread: on Windows its 4 KB pipe
             # buffer fills up after ~6-8 translation batches and deadlocks llama-server mid-run.
             stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=stderr_file,
-                cwd=str(self._server_path.parent),
-                creationflags=creationflags,
-            )
+            # A stop between the fork and the assignment would leave a child that `close` does not know about.
+            with termination.deferred():
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                    cwd=str(self._server_path.parent),
+                    creationflags=creationflags,
+                )
+                self._process = proc
+                self._stderr_file = stderr_file
+                self._port = port
         except OSError as exc:
             raise ModelError(t("llama_unavailable", error=str(exc))) from exc
 
-        self._process = proc
-        self._stderr_file = stderr_file
-        self._port = port
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + 90.0
         while time.monotonic() < deadline:
@@ -942,6 +945,10 @@ class LlamaTranslator:
         raise ModelError(t("llama_unavailable", error="timed out waiting for llama-server /health"))
 
     def close(self) -> None:
+        with termination.deferred():  # a second stop must not interrupt the wait for the child (at most 5 s)
+            self._stop_server()
+
+    def _stop_server(self) -> None:
         proc = self._process
         stderr_file = self._stderr_file
         self._process = None

@@ -10,12 +10,13 @@ Events:
   {"event": "error", "message": "..."}
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
 from pathlib import Path
 
-from . import cuda, i18n, models, pipeline, subtitles
+from . import cuda, i18n, models, pipeline, subtitles, termination
 from .models import KATALOG, Sentence, cached_disk_mb, delete_model, disk_mb, is_downloaded
 from .i18n import t
 from .sentences import SegmenterConfig
@@ -160,30 +161,34 @@ def _translate(args: argparse.Namespace) -> int:
     models.go_offline()
 
     on_stage("loading_model", None)
-    translator = create_translator(args.model)
-    try:
-        # No completed batch yet: a remote request can be waiting on the gateway/model.
-        on_stage("translating", None)
-        import inspect
+    # Only a local llama-server has to be stopped before the engine exits. Every other run keeps the default action of
+    # the signals: it ends native work (ctranslate2) at once, which a Python handler cannot do.
+    has_server = info.backend == "llama" and external_url is None
+    with termination.exit_on_signals() if has_server else contextlib.nullcontext():
+        translator = create_translator(args.model)
+        try:
+            # No completed batch yet: a remote request can be waiting on the gateway/model.
+            on_stage("translating", None)
+            import inspect
 
-        translate_kwargs: dict = {
-            "target": args.to,
-            "source": args.source,
-            "on_progress": lambda f: on_stage("translating", f),
-        }
-        if args.json and "on_batch" in inspect.signature(translator.translate).parameters:
-            translate_kwargs["on_batch"] = lambda partial: _emit(
-                {
-                    "event": "translation",
-                    "language": args.to,
-                    "sentences": [s.to_dict() for s in partial],
-                }
-            )
-        translated = translator.translate(sentences, **translate_kwargs)
-    finally:
-        close = getattr(translator, "close", None)
-        if callable(close):
-            close()
+            translate_kwargs: dict = {
+                "target": args.to,
+                "source": args.source,
+                "on_progress": lambda f: on_stage("translating", f),
+            }
+            if args.json and "on_batch" in inspect.signature(translator.translate).parameters:
+                translate_kwargs["on_batch"] = lambda partial: _emit(
+                    {
+                        "event": "translation",
+                        "language": args.to,
+                        "sentences": [s.to_dict() for s in partial],
+                    }
+                )
+            translated = translator.translate(sentences, **translate_kwargs)
+        finally:
+            close = getattr(translator, "close", None)
+            if callable(close):
+                close()
     if args.json:
         _emit({
             "event": "translation",
