@@ -48,7 +48,7 @@ _CUDA_WHEELS: dict[str, tuple[_CudaWheel, ...]] = {
         _CudaWheel(
             subdir="cuda_nvrtc",
             url="https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl",
-            sha256="72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea351766636349",
+            sha256="72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349",
             size=76_408_187,
         ),
         _CudaWheel(

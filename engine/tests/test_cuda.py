@@ -1,10 +1,11 @@
 """Tests for automatic CUDA runtime discovery and wheel extraction."""
 import hashlib
 import io
+import re
 import zipfile
 from pathlib import Path
 
-from subtitle_engine import cuda, models, translate
+from subtitle_engine import cuda, llama, models, translate
 from subtitle_engine.models import Sentence
 
 
@@ -15,6 +16,14 @@ def _make_fake_wheel(subdir: str, lib_folder: str, filename: str, payload: bytes
         zf.writestr(f"nvidia/{subdir}/include/header.h", b"// ignored")
     raw = buf.getvalue()
     return raw, hashlib.sha256(raw).hexdigest()
+
+
+def test_every_pinned_checksum_is_a_sha256():
+    pinned = [w.sha256 for wheels in cuda._CUDA_WHEELS.values() for w in wheels]
+    pinned += [a.sha256 for a in llama._LLAMA_ARCHIVES.values()]
+
+    assert len(pinned) == 9
+    assert [digest for digest in pinned if not re.fullmatch(r"[0-9a-f]{64}", digest)] == []
 
 
 def test_cuda_cache_dir_respects_env_override(monkeypatch, tmp_path):
