@@ -12,8 +12,8 @@ public sealed record ExplorerRootLocation(string FullPath, string Name, string I
 
 /// <summary>
 /// View model for the left File Explorer sidebar. Browses local folders, coordinates SSD indexing via
-/// <see cref="MediaLibraryIndex"/>, and supports instant filtering across both the current folder and the entire
-/// SSD media index.
+/// <see cref="MediaLibraryIndex"/>, and supports instant filtering across the current folder, all folders below it
+/// (listed live while a search is active) and, with a profile logged in, the entire SSD media index.
 /// </summary>
 public sealed partial class FileExplorerViewModel : ObservableObject
 {
@@ -22,6 +22,9 @@ public sealed partial class FileExplorerViewModel : ObservableObject
     /// (often the folder of the last watched video). It is no longer written; the value is removed at startup.
     /// </summary>
     public const string LastFolderDefaultsKey = "explorerLastFolder";
+
+    /// <summary>Matching files from the folders below the current one shown at most.</summary>
+    internal const int MaxSubtreeRows = 500;
 
     private readonly MediaLibraryIndex _index;
     private readonly ISettingsStore _settings;
@@ -35,19 +38,30 @@ public sealed partial class FileExplorerViewModel : ObservableObject
     // such a folder is shown but never written to the persistent media index.
     private bool _currentFolderIsTransient;
     private bool _isScanning;
+    private bool _isSearchingSubfolders;
+    private bool _isLoggedIn;
     private string _searchQuery = "";
     private IReadOnlyList<ExplorerFolderItem> _currentFolderSubdirectories = [];
     private IReadOnlyList<IndexedMediaFile> _currentFolderFiles = [];
     private IReadOnlyList<ExplorerFolderItem> _folders = [];
     private IReadOnlyList<IndexedMediaFile> _files = [];
     private IReadOnlyList<ExplorerRootLocation> _quickLocations = [];
+    private IReadOnlyList<IndexedMediaFile> _indexHits = [];
     private CancellationTokenSource? _scanCts;
+
+    // The files below _subtreeRoot, listed once per search and filtered as the text changes. They live only here,
+    // are never written to the media index, and are dropped when the search ends or the folder changes.
+    private IReadOnlyList<SubtreeMediaFile> _subtreeFiles = [];
+    private string? _subtreeRoot;
+    private CancellationTokenSource? _subtreeCts;
 
     public FileExplorerViewModel(MediaLibraryIndex index, ISettingsStore settings, IUiDispatcher? dispatcher = null)
     {
         _index = index;
         _settings = settings;
         _ui = dispatcher ?? ImmediateDispatcher.Instance;
+        // The transient listing leaves the index alone, in memory and on disk.
+        SubtreeWalker = new MediaSubtreeWalker(_index.ScanDirectoryTransientAsync);
 
         _quickLocations = BuildQuickLocations();
 
@@ -63,6 +77,9 @@ public sealed partial class FileExplorerViewModel : ObservableObject
     }
 
     public MediaLibraryIndex Index => _index;
+
+    /// <summary>Lists the folders below the current one for a search (tests replace it).</summary>
+    internal MediaSubtreeWalker SubtreeWalker { get; init; }
 
     public string? CurrentFolder
     {
@@ -105,15 +122,38 @@ public sealed partial class FileExplorerViewModel : ObservableObject
 
     public bool CanGoBack => _backStack.Count > 0;
 
+    /// <summary>The current folder is being listed, or a search is still listing the folders below it.</summary>
     public bool IsScanning
     {
-        get => _isScanning;
-        private set => SetProperty(ref _isScanning, value);
+        get => _isScanning || _isSearchingSubfolders;
+        private set => SetScanning(ref _isScanning, value);
+    }
+
+    private void SetScanning(ref bool state, bool value)
+    {
+        var before = IsScanning;
+        state = value;
+        if (IsScanning != before) OnPropertyChanged(nameof(IsScanning));
+    }
+
+    /// <summary>
+    /// Whether a profile is logged in. Without one, a search covers only the current folder and the folders below it:
+    /// results from the whole index would show folders browsed in earlier sessions. Turning it off drops them at once.
+    /// </summary>
+    public bool IsLoggedIn
+    {
+        get => _isLoggedIn;
+        set
+        {
+            if (!SetProperty(ref _isLoggedIn, value)) return;
+            ApplyFilterCore();
+        }
     }
 
     /// <summary>
     /// Search filter. When empty, shows the current folder's subfolders and media files.
-    /// When non-empty, filters the current folder AND includes matching media files from the entire SSD index.
+    /// When non-empty, filters the current folder AND includes matching media files from all folders below it (found
+    /// live, by file or folder name) and, when <see cref="IsLoggedIn"/>, from the entire SSD index.
     /// </summary>
     public string SearchQuery
     {
@@ -122,6 +162,7 @@ public sealed partial class FileExplorerViewModel : ObservableObject
         {
             var next = value ?? "";
             if (!SetProperty(ref _searchQuery, next)) return;
+            EnsureSubtreeListing();
             ApplyFilterCore();
         }
     }
@@ -191,6 +232,7 @@ public sealed partial class FileExplorerViewModel : ObservableObject
         OnPropertyChanged(nameof(CanGoBack));
         _searchQuery = "";
         OnPropertyChanged(nameof(SearchQuery));
+        DropSubtreeListing();
         _currentFolderSubdirectories = [];
         _currentFolderFiles = [];
         CurrentFolder = null;
@@ -231,6 +273,8 @@ public sealed partial class FileExplorerViewModel : ObservableObject
     public async Task RefreshAsync()
     {
         QuickLocations = BuildQuickLocations();
+        // An active search lists the folders below again too.
+        DropSubtreeListing();
         var target = _currentFolder ?? GetInitialFolder();
         await NavigateCoreAsync(target, pushHistory: false, crawlSubfolders: false, transient: _currentFolderIsTransient && _currentFolder is not null);
     }
@@ -278,8 +322,10 @@ public sealed partial class FileExplorerViewModel : ObservableObject
                 transient: _currentFolderIsTransient,
                 persist: false);
         }
-        else if (_index.IsDirectoryIndexed(normalizedDir))
+        else
         {
+            await RelistSubtreeFolderAsync(normalizedDir);
+            if (!_index.IsDirectoryIndexed(normalizedDir)) return;
             // Only folders already in the index are refreshed (sidecar badges), in memory; an opened video never adds
             // a new folder to the index nor rewrites the index file.
             await _index.RefreshDirectoryInMemoryAsync(normalizedDir);
@@ -311,8 +357,10 @@ public sealed partial class FileExplorerViewModel : ObservableObject
             OnPropertyChanged(nameof(CanGoBack));
         }
 
+        var folderChanged = !string.Equals(_currentFolder, normalized, StringComparison.OrdinalIgnoreCase);
         CurrentFolder = normalized;
         _currentFolderIsTransient = transient;
+        EnsureSubtreeListing();
 
         // Immediately populate from cache if available so folder switching feels instant.
         var cachedDirs = _index.GetCachedSubdirectories(normalized);
@@ -321,6 +369,13 @@ public sealed partial class FileExplorerViewModel : ObservableObject
         {
             _currentFolderSubdirectories = cachedDirs.Select(CreateFolderItem).ToList();
             _currentFolderFiles = cachedFiles;
+            ApplyFilterCore();
+        }
+        else if (folderChanged && IsSearching)
+        {
+            // Hits from the folder left behind must not mix with those found below the new one.
+            _currentFolderSubdirectories = [];
+            _currentFolderFiles = [];
             ApplyFilterCore();
         }
 
@@ -370,7 +425,96 @@ public sealed partial class FileExplorerViewModel : ObservableObject
         }
     }
 
+    private bool IsSearching => !string.IsNullOrWhiteSpace(_searchQuery);
+
+    /// <summary>The running listing of the folders below the current one; completes when it ended or was cancelled (for tests).</summary>
+    internal Task SubtreeListing { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// While a search is active, lists the folders below the current one once, off the UI thread. Changing the text
+    /// only filters what is listed; clearing it or moving to another folder cancels the listing.
+    /// </summary>
+    private void EnsureSubtreeListing()
+    {
+        if (!IsSearching || _currentFolder is not { Length: > 0 } root)
+        {
+            DropSubtreeListing();
+            return;
+        }
+        if (string.Equals(_subtreeRoot, root, StringComparison.OrdinalIgnoreCase)) return;
+
+        DropSubtreeListing();
+        var cts = new CancellationTokenSource();
+        _subtreeCts = cts;
+        _subtreeRoot = root;
+        SetScanning(ref _isSearchingSubfolders, true);
+        SubtreeListing = Task.Run(() => ListSubtreeAsync(root, cts.Token));
+    }
+
+    private void DropSubtreeListing()
+    {
+        _subtreeCts?.Cancel();
+        _subtreeCts = null;
+        _subtreeRoot = null;
+        _subtreeFiles = [];
+        SetScanning(ref _isSearchingSubfolders, false);
+    }
+
+    private async Task ListSubtreeAsync(string root, CancellationToken token)
+    {
+        try
+        {
+            await SubtreeWalker.WalkAsync(root, batch => _ui.InvokeAsync(() =>
+            {
+                // Cancellation happens on the UI thread, so a listing that was dropped can't add anything here.
+                if (token.IsCancellationRequested) return;
+                _subtreeFiles = [.. _subtreeFiles, .. batch];
+                MergeResults();
+            }), token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            await _ui.InvokeAsync(() =>
+            {
+                if (!token.IsCancellationRequested) SetScanning(ref _isSearchingSubfolders, false);
+            }).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// A subtitle was written in, or a video opened from, a folder below the current one: the search results from that
+    /// folder get their sidecar badges again (one listing of that folder, again without touching the index).
+    /// </summary>
+    private async Task RelistSubtreeFolderAsync(string directoryPath)
+    {
+        bool InFolder(SubtreeMediaFile file) => string.Equals(file.File.DirectoryPath, directoryPath, StringComparison.OrdinalIgnoreCase);
+
+        if (_subtreeCts is not { } listing || !_subtreeFiles.Any(InFolder)) return;
+        var snapshot = await _index.ScanDirectoryTransientAsync(directoryPath);
+        await _ui.InvokeAsync(() =>
+        {
+            if (listing.IsCancellationRequested) return;
+            var fresh = snapshot.MediaFiles
+                .DistinctBy(f => f.FullPath, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(f => f.FullPath, StringComparer.OrdinalIgnoreCase);
+            _subtreeFiles = [.. _subtreeFiles.Select(f =>
+                InFolder(f) && fresh.TryGetValue(f.File.FullPath, out var file) ? f with { File = file } : f)];
+            MergeResults();
+        });
+    }
+
     private void ApplyFilterCore()
+    {
+        // No results from the whole index without a profile (see IsLoggedIn).
+        _indexHits = IsSearching && _isLoggedIn ? _index.Search(_searchQuery.Trim(), maxResults: 100) : [];
+        MergeResults();
+    }
+
+    private void MergeResults()
     {
         var query = _searchQuery.Trim();
         if (string.IsNullOrEmpty(query))
@@ -399,7 +543,19 @@ public sealed partial class FileExplorerViewModel : ObservableObject
             }
         }
 
-        foreach (var indexedMatch in _index.Search(query, maxResults: 100))
+        // Below the current folder a file is found by its own name or by the name of a folder on the way to it.
+        var subtreeRows = 0;
+        foreach (var (file, relativePath) in _subtreeFiles)
+        {
+            if (subtreeRows == MaxSubtreeRows) break;
+            if (relativePath.Contains(query, StringComparison.OrdinalIgnoreCase) && seenPaths.Add(file.FullPath))
+            {
+                combinedFiles.Add(file);
+                subtreeRows++;
+            }
+        }
+
+        foreach (var indexedMatch in _indexHits)
         {
             if (seenPaths.Add(indexedMatch.FullPath))
             {
@@ -407,7 +563,8 @@ public sealed partial class FileExplorerViewModel : ObservableObject
             }
         }
 
-        Files = combinedFiles;
+        // A batch without a new match leaves the list (and its rows) alone.
+        if (!combinedFiles.SequenceEqual(_files)) Files = combinedFiles;
     }
 
     private void OnIndexChanged(object? sender, EventArgs e)

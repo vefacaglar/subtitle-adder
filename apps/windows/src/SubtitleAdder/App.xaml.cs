@@ -127,11 +127,14 @@ public partial class App : Application
         MediaIndex = new MediaLibraryIndex();
         ExplorerViewModel = new FileExplorerViewModel(MediaIndex, Settings, ui);
         PlatformViewModel = VideoPlatformViewModel.Shared;
-        // A logout or profile switch also forgets the folders browsed in the previous session.
+        // Only a logged-in profile gets search results from the whole index; a logout or profile switch also forgets the
+        // folders browsed in the previous session.
+        ExplorerViewModel.IsLoggedIn = PlatformViewModel.IsLoggedIn;
         var explorerSessionUser = PlatformViewModel.IsLoggedIn ? PlatformViewModel.CurrentUsername : null;
         PlatformViewModel.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is not (nameof(VideoPlatformViewModel.CurrentUsername) or nameof(VideoPlatformViewModel.IsLoggedIn))) return;
+            ExplorerViewModel.IsLoggedIn = PlatformViewModel.IsLoggedIn;
             var current = PlatformViewModel.IsLoggedIn ? PlatformViewModel.CurrentUsername : null;
             if (string.Equals(current, explorerSessionUser, StringComparison.OrdinalIgnoreCase)) return;
             var previous = explorerSessionUser;

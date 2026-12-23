@@ -200,8 +200,10 @@ public sealed class MediaLibraryIndexTests : IDisposable
         await vm.GoUpAsync();
         Assert.Equal("Parent", vm.CurrentFolderName);
 
-        // SearchQuery filters current folder AND includes SSD index matches from other folders
+        // With a profile logged in, SearchQuery filters the current folder AND includes SSD index matches from other folders
+        vm.IsLoggedIn = true;
         vm.SearchQuery = "global_special";
+        await vm.SubtreeListing;
         var searchResult = Assert.Single(vm.Files);
         Assert.Equal("global_special_doc.mp4", searchResult.FileName);
 
