@@ -192,7 +192,8 @@ extension SubtitleViewModel {
         session.status = .failed(.error(EngineError.notFound))
     }
 
-    /// The preconditions of a transcription: an engine, and no model the offline mode keeps from being downloaded.
+    /// The preconditions of a transcription: an engine, no model the offline mode keeps from being downloaded and, when a
+    /// translation follows, a provider that has the API key it needs.
     private func checkGenerate(_ session: VideoSession, thenTranslate: Bool, settings: JobSettings) -> Bool {
         guard catalog.engine != nil else {
             engineMissing(session)
@@ -205,7 +206,12 @@ extension SubtitleViewModel {
             guard let session else { return }
             self?.request(.generate(thenTranslate: thenTranslate), on: session, settings: settings)
         }
-        return !blockedOffline(needed, session: session, retry: retry)
+        if blockedOffline(needed, session: session, retry: retry) { return false }
+        if thenTranslate, let problem = activeProviderMissingKey {
+            session.status = .failed(problem)
+            return false
+        }
+        return true
     }
 
     /// Where the engine works for `video`: the working folder for a single job, a folder of its own for a playlist item
@@ -412,6 +418,11 @@ extension SubtitleViewModel {
         if blockedOffline([model], session: session, retry: retry) { return nil }
         let lines = session.sentences
         let request = selectedRequest ?? (reuseExisting ? linesNeedingTranslation(of: session, into: target) : lines)
+        // With nothing to send (only the save is left) no key is needed.
+        if !request.isEmpty, let problem = activeProviderMissingKey {
+            session.status = .failed(problem)
+            return nil
+        }
         // A partial request carries up to two neighbours per line so the model still sees the dialogue; only the
         // requested lines' results are applied.
         let contextualRequest = Self.withTranslationContext(lines, requested: request)

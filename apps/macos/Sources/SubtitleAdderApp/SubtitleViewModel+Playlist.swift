@@ -180,6 +180,11 @@ extension SubtitleViewModel {
             playlistNotice = PlaylistNotice(message: block, retry: { [weak self] in self?.startPlaylist() })
             return
         }
+        // Every item ends in a translation: without the key each one would be transcribed only to fail at the server.
+        if let problem = activeProviderMissingKey {
+            playlistNotice = PlaylistNotice(message: problem, retry: nil)
+            return
+        }
         isPlaylistRunning = true
         let pipeline = PlaylistPipeline(settings: currentJobSettings())
         playlistPipeline = pipeline
@@ -571,6 +576,7 @@ extension SubtitleViewModel {
                 await loadProviderKeys([provider.id])
                 let key = providerKey(for: provider.id)
                 if key == .unreadable { return (engine, Self.keyUnreadableMessage(provider.name)) }
+                if let problem = missingKeyProblem(of: provider) { return (engine, problem) }
                 llm.apiKey = key.value
                 settings.externalLLM = llm
             }

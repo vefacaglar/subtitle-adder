@@ -97,6 +97,22 @@
         }
       }
     },
+    "%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no API key for %@. Keys are only kept while the app is open; enter the API key again in Settings."
+          }
+        }
+      }
+    },
     "%@ silindi; dosyalarını başka bir model de kullandığı için yer açılmadı.": {
       "localizations": {
         "tr": {

@@ -246,6 +246,60 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: marker.path))
     }
 
+    // MARK: - A cloud provider without its key
+
+    /// An engine that leaves a mark when it is asked to transcribe or translate.
+    private func markingEngine(_ marker: URL) throws -> EngineClient {
+        try FakeEngine.make(transcribe: "echo transcribe >> '\(marker.path)'", translate: "echo translate >> '\(marker.path)'")
+    }
+
+    @Test func aCloudProviderWithoutItsKeyIsRefusedBeforeAnythingStarts() async throws {
+        let env = Env()
+        try FileManager.default.createDirectory(at: env.folder, withIntermediateDirectories: true)
+        let marker = env.folder.appending(path: "called")
+        let (vm, _) = makeModel(env, engine: try markingEngine(marker))
+        vm.addProvider(openAI(), key: "")
+        vm.language = "tr"
+        vm.translationTarget = "en"
+        vm.diarize = false
+
+        func expectRefused() {
+            guard case .failed(let message) = vm.status else { Issue.record("expected a refusal"); return }
+            #expect(message.text.contains("OpenAI") && message.text.contains("API anahtarı yok"))
+            #expect(vm.job == nil)
+        }
+        vm.sentences = [Sentence(id: 1, start: 1, end: 2, text: "Merhaba.")]
+        vm.translate()
+        expectRefused()
+
+        // "Komple çevir": nothing is transcribed and the lines stay.
+        vm.openVideo(env.folder.appending(path: "a.mp4"))
+        vm.sentences = [Sentence(id: 1, start: 1, end: 2, text: "Merhaba.")]
+        vm.generateAndTranslate()
+        expectRefused()
+        #expect(vm.sentences.map(\.text) == ["Merhaba."])
+
+        vm.addToPlaylist([env.folder.appending(path: "b.mp4")], sourceLanguage: "tr")
+        vm.startPlaylist()
+        #expect(!vm.isPlaylistRunning && vm.playlist.map(\.state) == [.pending])
+        #expect(vm.playlistNotice?.message.text.contains("API anahtarı yok") == true)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func serversThatWorkWithoutAKeyAreNotRefused() {
+        let env = Env()
+        let (vm, _) = makeModel(env)
+        vm.addProvider(openAI(), key: "")
+        #expect(vm.activeProviderMissingKey != nil)
+        for (preset, url) in [("lan", "10.0.0.2:11434"), ("custom", "http://nas.local:1234/v1"),
+                              ("custom", "https://llm.example.com/v1"), ("openai", "http://192.168.1.5:8080/v1")] {
+            vm.addProvider(TranslationProviderProfile(name: "S", presetID: preset, baseURL: url), key: "")
+            #expect(vm.activeProviderMissingKey == nil, "\(preset) \(url)")
+        }
+        vm.addProvider(openAI(), key: "sk-1")
+        #expect(vm.activeProviderMissingKey == nil)
+    }
+
     // MARK: - Editing a provider never deletes its key by itself
 
     @Test func editingWithoutTouchingTheKeyKeepsIt() async {

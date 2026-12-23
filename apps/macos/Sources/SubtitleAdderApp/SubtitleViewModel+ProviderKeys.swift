@@ -144,16 +144,40 @@ extension SubtitleViewModel {
         return llm.normalizedURL == nil ? nil : llm
     }
 
+    /// Why `provider` can't translate for lack of a key, or `nil`. Only a cloud service of a known type is refused:
+    /// its preset requires a key and the server is outside the local network. A LAN server, and a custom one (whose
+    /// need for a key the app can't know), go on without. Looks at the cache only, so a key still being read passes.
+    func missingKeyProblem(of provider: TranslationProviderProfile) -> LocalizedMessage? {
+        let preset = provider.preset
+        guard providerKey(for: provider.id) == .absent, preset.requiresAPIKey,
+              preset.id != TranslationProviderPreset.customID, sendsTextOverInternet(provider)
+        else { return nil }
+        return Self.keyMissingMessage(provider.name)
+    }
+
+    /// `missingKeyProblem` of the active provider; checked before a job that ends in a translation is started.
+    var activeProviderMissingKey: LocalizedMessage? {
+        guard let provider = activeExternalProvider else { return nil }
+        return missingKeyProblem(of: provider)
+    }
+
     /// Makes sure the launch settings of a translation that is about to start carry the active provider's real key: it
     /// is read from the secret store again, on a background thread, and the launch settings are published. Returns what to
-    /// show instead of starting when the provider's key exists but can't be read (sending the text without it would only
-    /// fail at the server with a misleading "unauthorized"). `nil` when there is nothing in the way, including when no
-    /// provider is active.
+    /// show instead of starting when the provider's key exists but can't be read, or when it needs a key and has none
+    /// (sending the text without it would only fail at the server with a misleading "unauthorized"). `nil` when there is
+    /// nothing in the way, including when no provider is active.
     func prepareExternalLaunch() async -> LocalizedMessage? {
         guard let provider = activeExternalProvider else { return nil }
         await loadProviderKeys([provider.id])
-        guard activeExternalProvider?.id == provider.id, providerKey(for: provider.id) == .unreadable else { return nil }
-        return Self.keyUnreadableMessage(provider.name)
+        guard activeExternalProvider?.id == provider.id else { return nil }
+        if providerKey(for: provider.id) == .unreadable { return Self.keyUnreadableMessage(provider.name) }
+        return activeProviderMissingKey
+    }
+
+    static func keyMissingMessage(_ providerName: String) -> LocalizedMessage {
+        LocalizedMessage("key-missing:\(providerName)") {
+            L("%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir.", providerName)
+        }
     }
 
     static func keyUnreadableMessage(_ providerName: String) -> LocalizedMessage {

@@ -1243,7 +1243,9 @@ extension PlaylistTests {
             launchState: EngineLaunchState(), providerStore: store
         )
         vm.offlineMode = false
-        vm.addProvider(TranslationProviderProfile(preset: .preset(id: "openai")), key: "")
+        let id = vm.addProvider(TranslationProviderProfile(preset: .preset(id: "openai")), key: "").profile.id
+        // The store can't be read: that is "unreadable", not "no key", once the app has asked it.
+        await vm.loadProviderKeys([id])
         vm.translationTarget = "en"
         vm.addToPlaylist([log.deletingLastPathComponent().appending(path: "a.mp4")], sourceLanguage: "tr")
         await run(vm)
