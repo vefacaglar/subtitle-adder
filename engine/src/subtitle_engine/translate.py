@@ -160,13 +160,16 @@ def _parse_ip(name: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
     return None
 
 
+_IDNA_DOTS = str.maketrans("\u3002\uff0e\uff61", "...")  # name lookup reads these as dots: "example\u3002com" is example.com
+
+
 def is_local_network_host(host: str | None) -> bool:
     """True for a host on this machine or the user's own network: loopback, private ranges (RFC 1918, 100.64/10,
     link-local, IPv6 unique-local/link-local), `localhost`, `.local` names and bare single-label names.
 
     Anything else (a public address or a dotted internet name) is treated as the internet.
     """
-    name = (host or "").strip().strip("[]").split("%", 1)[0].rstrip(".").lower()
+    name = (host or "").strip().strip("[]").split("%", 1)[0].translate(_IDNA_DOTS).rstrip(".").lower()
     if not name:
         return False
     address = _parse_ip(name)

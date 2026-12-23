@@ -31,6 +31,7 @@ REMOTE_HOSTS = [
     "8.8.8.8", "134744072", "172.32.0.1", "172.15.255.255", "100.128.0.1", "100.63.255.255", "192.169.0.1",
     "11.0.0.1", "169.255.0.1", "2001:4860:4860::8888", "fec0::1", "::ffff:8.8.8.8",
     "10.0.0.1.nip.io", "localhost.example.com", "mac-studio.local.example.com", "", None,
+    "example\u3002com", "example\uff0ecom", "example\uff61com",  # looked up as example.com
 ]
 
 
