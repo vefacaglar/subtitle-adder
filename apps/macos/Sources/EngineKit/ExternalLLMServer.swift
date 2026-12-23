@@ -93,6 +93,26 @@ public enum ExternalLLMServer {
         return ["localhost", "local", "lan"].contains { host.hasSuffix("." + $0) } || host.hasSuffix(".home.arpa")
     }
 
+    /// Whether a key must not be sent to `url`: plain `http://` to a host outside the local network (the engine's own
+    /// rule, so the app never sends a key the engine would refuse to send).
+    public static func isInsecureKeyDestination(_ url: String) -> Bool {
+        guard let parsed = URL(string: url), parsed.scheme?.lowercased() == "http", let host = parsed.host() else {
+            return false
+        }
+        return !isLocalNetworkHost(host)
+    }
+
+    /// The request a redirect leads to: the key stays only when it goes to the host it was meant for, and never over
+    /// plain `http://` to a host outside the local network.
+    static func redirected(_ request: URLRequest, from original: URL?) -> URLRequest {
+        var request = request
+        let sameHost = original?.host()?.lowercased() == request.url?.host()?.lowercased()
+        if !sameHost || isInsecureKeyDestination(request.url?.absoluteString ?? "") {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     /// Model ids from an Ollama `/api/tags` (`models[].name`) or OpenAI `/v1/models` (`data[].id`) response, in order,
     /// de-duplicated case-insensitively, without embedding-only models (they can't translate).
     public static func parseSuitableModels(_ data: Data) -> [String] {
@@ -214,11 +234,18 @@ public enum ExternalLLMServer {
         engineString("API anahtarı geçersiz veya yetkisiz (HTTP %lld).", language: language, status)
     }
 
+    /// Why a key was not sent to a plain `http://` address (the engine's own wording).
+    public static func insecureKeyMessage(language: UILanguage? = nil) -> String {
+        engineString("API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin.", language: language)
+    }
+
     public enum ConnectionResult: Sendable, Equatable {
         /// The address is blank or can't form a URL.
         case invalidAddress
         /// The server refused the key (HTTP 401 or 403); the probe stopped there.
         case unauthorized(status: Int)
+        /// A key would have gone over plain `http://` to a host outside the local network; nothing was sent.
+        case insecureKeyTransport
         /// No endpoint answered; `reason` is the last error's description.
         case unreachable(reason: String)
         /// At least one endpoint answered. `models` can be empty (the server is up but lists nothing suitable, or
@@ -236,13 +263,17 @@ public enum ExternalLLMServer {
     /// stops at the first that lists suitable models; a 401/403 stops at once. When no endpoint answered at all
     /// (gateways that only expose chat), a one-token chat request decides whether the server is reachable.
     /// `model` and the preset's first suggestion name the model of that request. `latencyMS` covers all attempts
-    /// and is at least 1.
+    /// and is at least 1. With a key, a plain `http://` address outside the local network is refused before any
+    /// request (`insecureKeyTransport`).
     public static func testConnection(
         rawURL: String, apiKey: String = "", model: String = "", presetID: String? = nil,
         fetch: Fetch = urlSessionFetch(), clock: ContinuousClock = ContinuousClock()
     ) async -> ConnectionResult {
         guard let base = normalizeBaseURL(rawURL), let host = URL(string: base)?.host() else {
             return .invalidAddress
+        }
+        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isInsecureKeyDestination(base) {
+            return .insecureKeyTransport
         }
         let started = clock.now
         var models: [String] = []
@@ -311,13 +342,23 @@ public enum ExternalLLMServer {
     static let sharedSession = URLSession(configuration: .ephemeral)
 
     /// A `Fetch` over `URLSession`: the shared ephemeral session unless one is given (tests pass a stubbed one, which
-    /// the caller owns).
+    /// the caller owns). A redirect to another host does not take the key with it.
     public static func urlSessionFetch(session: URLSession? = nil) -> Fetch {
         let session = session ?? sharedSession
         return { request in
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request, delegate: RedirectKeyGuard())
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             return (data, http.statusCode)
         }
+    }
+}
+
+/// Takes the key off a redirected request (`ExternalLLMServer.redirected`).
+private final class RedirectKeyGuard: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        ExternalLLMServer.redirected(request, from: task.originalRequest?.url)
     }
 }

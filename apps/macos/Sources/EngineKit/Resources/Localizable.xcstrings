@@ -145,6 +145,22 @@
         }
       }
     },
+    "API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API anahtarı şifrelenmemiş bağlantıyla (http) gönderilmez; adresi https:// ile girin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The API key is not sent over an unencrypted (http) connection; enter the address with https://."
+          }
+        }
+      }
+    },
     "API anahtarı geçersiz veya yetkisiz (HTTP %lld).": {
       "localizations": {
         "tr": {

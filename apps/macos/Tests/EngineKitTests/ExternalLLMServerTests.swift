@@ -461,6 +461,38 @@ import Testing
         #expect(result.models == ["m1"])
     }
 
+    @Test func aKeyNeverGoesOverPlainHTTPBeyondTheLocalNetwork() async {
+        let recorder = Recorder()
+        for url in ["http://api.openai.com/v1", "HTTP://8.8.8.8:1234"] {
+            let result = await ExternalLLMServer.testConnection(rawURL: url, apiKey: "sk-1", fetch: fetch(recorder))
+            #expect(result == .insecureKeyTransport, "\(url)")
+        }
+        #expect(recorder.requests.isEmpty)
+        // Without a key there is nothing to protect, and a LAN server may get its key.
+        for url in ["http://192.168.1.5:1234", "http://nas.local:1234", "https://api.openai.com/v1"] {
+            #expect(!ExternalLLMServer.isInsecureKeyDestination(url), "\(url)")
+        }
+        _ = await ExternalLLMServer.testConnection(rawURL: "http://api.example.com", fetch: fetch(recorder))
+        #expect(!recorder.requests.isEmpty)
+    }
+
+    @Test func aRedirectToAnotherHostDropsTheKey() throws {
+        let original = try #require(URL(string: "https://a.example.com/v1/models"))
+        func authorization(to target: String, from: URL) throws -> String? {
+            let request = ExternalLLMServer.request(try #require(URL(string: target)), apiKey: "sk-1")
+            return ExternalLLMServer.redirected(request, from: from).value(forHTTPHeaderField: "Authorization")
+        }
+        #expect(try authorization(to: "https://A.example.com/v2/models", from: original) == "Bearer sk-1")
+        #expect(try authorization(to: "https://b.example.com/v1/models", from: original) == nil)
+        // The same host over plain http, outside the local network.
+        #expect(try authorization(to: "http://a.example.com/v1/models", from: original) == nil)
+    }
+
+    @Test func theInsecureKeyTextFollowsTheLanguage() {
+        #expect(ExternalLLMServer.insecureKeyMessage(language: .en).contains("https://"))
+        #expect(ExternalLLMServer.insecureKeyMessage(language: .en) != ExternalLLMServer.insecureKeyMessage(language: .tr))
+    }
+
     @Test func theDefaultFetchSharesOneEphemeralSession() {
         // Every default `Fetch` runs over the same session: building one per call leaked a session (and its
         // connections) each time.

@@ -29,6 +29,8 @@ struct ProviderDraft: Equatable {
     /// What the secret store said about the provider's key when the sheet opened (or was last refreshed); `.absent` for a
     /// new provider. Only the app's key cache fills it in; the draft never reads the secret store.
     private(set) var storedKey: ProviderKey
+    /// The address the stored key was saved for.
+    private let savedBaseURL: String
     var model: String
     var asyncTranslation: Bool {
         didSet { if asyncTranslation != oldValue { asyncTranslationChosen = true } }
@@ -47,6 +49,7 @@ struct ProviderDraft: Equatable {
         baseURL = preset.baseURL
         apiKey = ""
         storedKey = .absent
+        savedBaseURL = ""
         model = preset.defaultModel
         asyncTranslation = preset.translatesInBackgroundByDefault
         discoveredModels = []
@@ -62,6 +65,7 @@ struct ProviderDraft: Equatable {
         baseURL = profile.baseURL
         apiKey = ""
         storedKey = key
+        savedBaseURL = profile.baseURL
         model = profile.model
         asyncTranslation = profile.asyncTranslation
         discoveredModels = profile.discoveredModels
@@ -101,11 +105,24 @@ struct ProviderDraft: Equatable {
         isNew || keyEdited ? apiKey : nil
     }
 
-    /// The key a connection test sends: the typed one, else the stored one (empty when none could be read).
+    /// The key a connection test sends: the typed one, else the stored one (empty when none could be read). The stored
+    /// key only goes to the server it was saved for: testing a new address (a LAN server, say, in place of a cloud
+    /// provider) never carries the old one's key there.
     var effectiveKey: String {
         if isNew || keyEdited { return apiKey }
-        if case .present(let key) = storedKey { return key }
+        if case .present(let key) = storedKey, pointsAtSavedServer { return key }
         return ""
+    }
+
+    private var pointsAtSavedServer: Bool {
+        func server(_ address: String) -> [String]? {
+            guard let normalized = ExternalLLMServer.normalizeBaseURL(address), let url = URL(string: normalized),
+                  let scheme = url.scheme, let host = url.host()
+            else { return nil }
+            return [scheme.lowercased(), host.lowercased(), url.port.map(String.init) ?? ""]
+        }
+        let current = server(baseURL)
+        return current != nil && current == server(savedBaseURL)
     }
 
     /// Picking another provider type refills the name, address and model with its defaults (and forgets the models of

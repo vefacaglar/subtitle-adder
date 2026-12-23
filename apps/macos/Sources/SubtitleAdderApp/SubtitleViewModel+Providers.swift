@@ -234,6 +234,11 @@ extension SubtitleViewModel {
                 },
                 isError: true
             )
+        case .insecureKeyTransport:
+            ExternalConnectionNotice(
+                message: LocalizedMessage("external-insecure-key") { ExternalLLMServer.insecureKeyMessage() },
+                isError: true
+            )
         case .unreachable(let reason):
             ExternalConnectionNotice(
                 message: LocalizedMessage("external-unreachable:\(reason)") { L("Sunucuya ulaşılamadı: %@", reason) },
