@@ -144,13 +144,12 @@ extension SubtitleViewModel {
         return llm.normalizedURL == nil ? nil : llm
     }
 
-    /// Why `provider` can't translate for lack of a key, or `nil`. Only a cloud service of a known type is refused:
-    /// its preset requires a key and the server is outside the local network. A LAN server, and a custom one (whose
-    /// need for a key the app can't know), go on without. Looks at the cache only, so a key still being read passes.
+    /// Why `provider` can't translate for lack of a key, or `nil`. Only a cloud service is refused: its type requires a
+    /// key (a custom one does too) and the server is outside the local network. A server on the local network goes on
+    /// without, whatever its type. Looks at the cache only, so a key still being read passes.
     func missingKeyProblem(of provider: TranslationProviderProfile) -> LocalizedMessage? {
         let preset = provider.preset
-        guard providerKey(for: provider.id) == .absent, preset.requiresAPIKey,
-              preset.id != TranslationProviderPreset.customID, sendsTextOverInternet(provider)
+        guard providerKey(for: provider.id) == .absent, preset.requiresAPIKey, sendsTextOverInternet(provider)
         else { return nil }
         return Self.keyMissingMessage(provider.name)
     }
@@ -176,7 +175,7 @@ extension SubtitleViewModel {
 
     static func keyMissingMessage(_ providerName: String) -> LocalizedMessage {
         LocalizedMessage("key-missing:\(providerName)") {
-            L("%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir.", providerName)
+            L("%@ için API anahtarı yok. Ayarlar'dan API anahtarını gir.", providerName)
         }
     }
 

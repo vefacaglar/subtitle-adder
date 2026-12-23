@@ -61,7 +61,7 @@ struct TranslationSettingsTab: View {
             }
             Button(L("Vazgeç"), role: .cancel) { pendingDeletion = nil }
         } message: { _ in
-            Text(L("Bu oturumdaki API anahtarı da silinir."))
+            Text(L("Kayıtlı API anahtarı da silinir."))
         }
     }
 
@@ -297,7 +297,7 @@ private struct ProviderEditorSheet: View {
                             }
                         }
                     }
-                    caption(L("API anahtarı uygulama kapanana kadar bellekte tutulur."))
+                    caption(L("API anahtarı bu Mac'te şifrelenmiş olarak saklanır."))
                     HStack(spacing: 4) {
                         TextField(
                             L("Model"), text: $draft.model,

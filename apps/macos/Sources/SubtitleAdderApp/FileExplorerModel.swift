@@ -165,6 +165,13 @@ final class FileExplorerModel {
         }
     }
 
+    /// Whether a search also looks through the media index. The app turns this off without a logged-in profile: the
+    /// index holds folders browsed in earlier sessions.
+    var searchesIndex = true {
+        didSet {
+            if searchesIndex != oldValue, isSearching { applyFilter(debounce: false) }
+        }
+    }
     /// The text in the search field. Matching starts shortly after typing stops.
     var searchQuery = "" {
         didSet {
@@ -496,10 +503,11 @@ final class FileExplorerModel {
         let localFiles = currentFiles
         let delay = debounce ? services.searchDelay : nil
         let index = index
+        let searchesIndex = searchesIndex
         filterTask = Task {
             if let delay { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, generation == filterGeneration else { return }
-            let hits = await index.search(query, limit: Self.searchLimit)
+            let hits = searchesIndex ? await index.search(query, limit: Self.searchLimit) : []
             guard !Task.isCancelled, generation == filterGeneration else { return }
             let merged = await Task.detached(priority: .userInitiated) {
                 ExplorerSearch.merge(query: query, folders: localFolders, files: localFiles, indexHits: hits)

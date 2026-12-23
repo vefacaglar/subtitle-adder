@@ -16,7 +16,8 @@ struct ProfileAuthForm: View {
     private enum Field { case username, password }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 10) {
             if !model.registeredUsernames.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(model.registeredUsernames.prefix(4), id: \.self) { name in
@@ -38,6 +39,9 @@ struct ProfileAuthForm: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: .password)
                 .onSubmit(login)
+                .disabled(model.isAuthenticating)
+            Toggle(L("Girişi hatırla"), isOn: $model.rememberMe)
+                .toggleStyle(.checkbox)
                 .disabled(model.isAuthenticating)
             if let error = model.authError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")

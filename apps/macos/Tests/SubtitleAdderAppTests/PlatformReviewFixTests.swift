@@ -64,7 +64,7 @@ private actor Latch {
         let index = sandbox.makeIndex()
         await index.scan(directory: sandbox.media)
         let model = await sandbox.loggedInModel(index: index)
-        model.select(.all)
+        model.filter = .all
         model.playerVideoChanged(to: video, countsAsOpen: true)
         await model.settle()
         #expect(model.cards.first?.rating == 0)
@@ -133,7 +133,7 @@ private actor Latch {
         await index.scan(directory: sandbox.media)
         let model = await sandbox.loggedInModel(index: index)
         #expect(await model.createList(named: "Sonra"))
-        model.select(.all)
+        model.filter = .all
         await model.settle()
         let list = try #require(model.lists.first)
         #expect(model.cards.contains { $0.url == video })
@@ -174,6 +174,7 @@ private actor Latch {
         let playlist = try sandbox.file("queued.mp4")
         let first = sandbox.model()
         await first.start()
+        first.rememberMe = true
         #expect(await first.register(username: "Ali", password: "pw"))
 
         // A new launch with the login remembered; Finder hands a file over before the login is restored.
@@ -334,7 +335,7 @@ private actor Latch {
         let model = sandbox.model(index: index)
         model.isHubActive = true
         await model.start()
-        #expect(model.cards.count == 4)
+        #expect(model.cards.isEmpty)
         func fingerprinted(_ url: URL) -> Bool {
             VideoFingerprint.cachedFingerprint(ofNormalizedPath: VideoFingerprint.normalizedPath(url)) != nil
         }

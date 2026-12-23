@@ -84,7 +84,7 @@ final class PlatformSandbox {
             thumbnailGenerator: thumbnailGenerator)
     }
 
-    /// A model with the hub open and a profile registered and logged in.
+    /// A model with the hub open and a profile registered, logged in and remembered (a second store is logged in too).
     func loggedInModel(
         username: String = "Ayşe", password: String = "pw", index: MediaLibraryIndex? = nil,
         services: PlatformServices? = nil
@@ -92,6 +92,7 @@ final class PlatformSandbox {
         let model = model(index: index, services: services)
         model.isHubActive = true
         await model.start()
+        model.rememberMe = true
         _ = await model.register(username: username, password: password)
         return model
     }

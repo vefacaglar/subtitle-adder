@@ -69,13 +69,21 @@ enum PlaybackEvent: Equatable, Sendable {
 final class VideoPlatformModel {
     // MARK: Profile
 
-    private(set) var username: String?
+    private(set) var username: String? {
+        didSet {
+            if (username != nil) != (oldValue != nil) { onLoginStateChange?(username != nil) }
+        }
+    }
+    /// Told when a profile logs in or out (the app keeps indexed videos out of the sidebar's search without one).
+    @ObservationIgnored var onLoginStateChange: (@MainActor (Bool) -> Void)?
+    /// The first snapshot is in, so `username == nil` means nobody is logged in rather than "not known yet".
+    private(set) var knowsLoginState = false
     private(set) var registeredUsernames: [String] = []
     /// The user who last logged in, to pre-fill the login box.
     private(set) var lastUsername: String?
-    @ObservationIgnored private let allowsRememberedLogin: Bool
-    /// Whether the next login or registration should be remembered when the store supports it.
-    var rememberMe: Bool
+    /// Whether the next login or registration should be remembered ("Girişi hatırla"); off until the user ticks it,
+    /// and off again after a logout.
+    var rememberMe = false
     private(set) var counts = ProfileCounts()
     private(set) var isAuthenticating = false
     /// Why the last login, registration or profile deletion failed; cleared by the next attempt.
@@ -99,7 +107,6 @@ final class VideoPlatformModel {
     var filter: VideoFeedFilter = .all {
         didSet {
             guard filter != oldValue else { return }
-            requestedSignIn = false
             dropStaleCards()
             scheduleRefresh()
         }
@@ -129,8 +136,6 @@ final class VideoPlatformModel {
         case create
         case rename(String)
     }
-    /// "Giriş yap / Profil oluştur" was pressed while on "Keşfet": show the sign-in card there.
-    private(set) var requestedSignIn = false
     /// The hub is on screen. Off screen, a refresh keeps the header and the player bar current and skips the cards.
     var isHubActive = false {
         didSet {
@@ -153,10 +158,9 @@ final class VideoPlatformModel {
     /// The number the list pill and the list menu show.
     func visibleCount(of list: UserVideoList) -> Int { listCounts[list.id] ?? list.videoPaths.count }
 
-    /// The sign-in card replaces the cards: on a personal tab while logged out (unless searching), or on request.
-    var showsAuthCard: Bool {
-        !isLoggedIn && (requestedSignIn || (filter != .all && searchQuery.isEmpty))
-    }
+    /// The sign-in card replaces the cards on every tab while logged out, search included: the indexed files come from
+    /// folders browsed in earlier sessions, so listing them would reveal what was watched.
+    var showsAuthCard: Bool { knowsLoginState && !isLoggedIn }
 
     var selectedList: UserVideoList? {
         guard case .customList(let id) = filter else { return nil }
@@ -199,7 +203,6 @@ final class VideoPlatformModel {
     @ObservationIgnored private var pendingActions = 0
     @ObservationIgnored private var changesTask: Task<Void, Never>?
     @ObservationIgnored private var indexTask: Task<Void, Never>?
-    @ObservationIgnored private var hasAppliedFirstSnapshot = false
     @ObservationIgnored private var appliedFeedKey: FeedKey?
     @ObservationIgnored private var appliedSessionGeneration: Int?
     /// Counts the requests for a snapshot; a build that sees it move on stops, its result is not wanted.
@@ -212,12 +215,9 @@ final class VideoPlatformModel {
 
     init(
         store: ProfileStore, index: MediaLibraryIndex, services: PlatformServices = .system,
-        allowsRememberedLogin: Bool = true,
         thumbnailGenerator: @escaping ThumbnailService.Generator = ThumbnailGenerator.jpegData(for:)
     ) {
         self.store = store
-        self.allowsRememberedLogin = allowsRememberedLogin
-        rememberMe = allowsRememberedLogin
         self.index = index
         self.services = services
         let queues = queues
@@ -269,7 +269,7 @@ final class VideoPlatformModel {
 
     /// The index learned about other files: "Keşfet" and the search over it change, nothing else does.
     private func indexChanged() {
-        guard isHubActive, filter == .all || !searchQuery.isEmpty else { return }
+        guard isHubActive, isLoggedIn, filter == .all else { return }
         scheduleRefresh()
     }
 
@@ -361,7 +361,7 @@ final class VideoPlatformModel {
     /// The indexed files "Keşfet" shows (and the search looks through): the newest ones, plus the best name matches
     /// for a query, since the newest few hundred need not contain what is being looked for.
     private func discoveredPaths(wantsFeed: Bool, search: String, loggedIn: Bool) async -> [String] {
-        guard wantsFeed, filter == .all || (!loggedIn && !search.isEmpty) else { return [] }
+        guard wantsFeed, loggedIn, filter == .all else { return [] }
         let limit = services.discoveredLimit
         var files = await index.allFiles(limit: limit)
         if !search.isEmpty { files += await index.search(search, limit: limit) }
@@ -399,10 +399,7 @@ final class VideoPlatformModel {
         if username != snapshot.username { username = snapshot.username }
         if registeredUsernames != snapshot.registeredUsernames { registeredUsernames = snapshot.registeredUsernames }
         if lastUsername != snapshot.lastUsername { lastUsername = snapshot.lastUsername }
-        if !hasAppliedFirstSnapshot {
-            hasAppliedFirstSnapshot = true
-            rememberMe = allowsRememberedLogin && snapshot.rememberMe
-        }
+        if !knowsLoginState { knowsLoginState = true }
         if counts != snapshot.counts { counts = snapshot.counts }
         if lists != snapshot.lists { lists = snapshot.lists }
         if listCounts != snapshot.listCounts { listCounts = snapshot.listCounts }
@@ -453,7 +450,6 @@ final class VideoPlatformModel {
 
     /// Applies the text in the field (Enter, or the "Ara" button).
     func submitSearch() {
-        requestedSignIn = false
         searchQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         dropStaleCards()
         scheduleRefresh()
@@ -464,17 +460,6 @@ final class VideoPlatformModel {
         if !searchText.isEmpty { searchText = "" }
         dropStaleCards()
         scheduleRefresh()
-    }
-
-    func requestSignIn() {
-        requestedSignIn = true
-    }
-
-    /// A pill was pressed. Unlike setting `filter`, this also puts an explicitly requested sign-in card away when the
-    /// pill is the tab that is already open.
-    func select(_ filter: VideoFeedFilter) {
-        requestedSignIn = false
-        self.filter = filter
     }
 
     // MARK: Actions
@@ -532,14 +517,13 @@ final class VideoPlatformModel {
         guard !isAuthenticating else { return false }
         isAuthenticating = true
         authFailure = nil
-        let remember = allowsRememberedLogin && rememberMe
+        let remember = rememberMe
         let result = await runStore { (store) throws(ProfileError) in try body(store, remember) }
         isAuthenticating = false
         if case .failure(let error) = result {
             authFailure = error
             return false
         }
-        requestedSignIn = false
         if case .customList = filter { filter = .all }
         await refresh()
         return true
@@ -551,8 +535,8 @@ final class VideoPlatformModel {
 
     /// Locks the profile and forgets the remembered login. The profile closes even if the file cannot be written.
     func logout() {
-        requestedSignIn = false
         authFailure = nil
+        rememberMe = false
         if case .customList = filter { filter = .all }
         // Where the video is now goes to the profile that is closing, before anything else can tell otherwise.
         if let position = playbackSampler?() { report(position, flush: false) }

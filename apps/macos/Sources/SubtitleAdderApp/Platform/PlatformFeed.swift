@@ -133,7 +133,6 @@ struct PlatformSnapshot: Sendable {
     var username: String?
     var registeredUsernames: [String] = []
     var lastUsername: String?
-    var rememberMe = true
     var counts = ProfileCounts()
     var lists: [UserVideoList] = []
     /// How many videos of each list (by list id) are visible: their storage is available.
@@ -142,7 +141,7 @@ struct PlatformSnapshot: Sendable {
     /// a login that is over.
     var sessionGeneration = 0
     var engagement: EngagementSnapshot?
-    /// `nil` when the feed was not asked for or the tab shows the sign-in card instead of videos.
+    /// `nil` when the feed was not asked for or the build was stopped; empty while logged out.
     var cards: [VideoCard]?
     /// Folders listed for subtitle badges while building (tests).
     var listings = 0
@@ -164,11 +163,7 @@ enum PlatformFeedBuilder {
         snapshot.sessionGeneration = generation
         snapshot.registeredUsernames = store.registeredUsernames
         snapshot.lastUsername = store.lastUsername
-        snapshot.rememberMe = store.rememberMe
         let loggedIn = snapshot.username != nil
-        // Logged out only the indexed files can be listed, by name: no file is opened to follow a move.
-        let fingerprints: FingerprintMode = loggedIn ? request.fingerprints : .pathOnly
-
         if loggedIn {
             // One pass over the profile's own records gives the pill counts of what is visible.
             for stats in store.feed(.all) where availability.isAvailable(stats.videoPath) {
@@ -191,23 +186,19 @@ enum PlatformFeedBuilder {
 
         guard request.wantsFeed else { return snapshot }
 
-        // Logged out only the indexed videos can be shown; a personal tab then shows the sign-in card, unless the user
-        // is searching, which looks through the indexed videos.
-        let searching = !request.search.isEmpty
-        let filter: VideoFeedFilter
-        if loggedIn {
-            filter = request.filter
-        } else if request.filter == .all || searching {
-            filter = .all
-        } else {
+        // Without a profile there is no feed at all, on any tab: the indexed files come from earlier sessions.
+        guard loggedIn else {
+            snapshot.cards = []
             return snapshot
         }
+        let filter = request.filter
+        let fingerprints = request.fingerprints
 
         let discovered: [URL] = filter == .all
             ? request.discoveredPaths.filter { availability.isAvailable($0) }.map { URL(filePath: $0, directoryHint: .notDirectory) }
             : []
         let items = store.feed(
-            filter, search: searching ? request.search : nil, discovered: discovered, fingerprints: fingerprints,
+            filter, search: request.search.isEmpty ? nil : request.search, discovered: discovered, fingerprints: fingerprints,
             shouldContinue: shouldContinue
         ).filter { availability.isAvailable($0.videoPath) }
         // Stopped: nobody wants this result any more.

@@ -163,7 +163,7 @@ import Testing
         #expect(model.cards.count == 3)
     }
 
-    @Test func loggedOutPersonalTabsAskToSignInUnlessSearching() async throws {
+    @Test func loggedOutShowsNoIndexedVideosOnAnyTab() async throws {
         let sandbox = try PlatformSandbox()
         try sandbox.file("alpha.mp4")
         try sandbox.file("beta.mp4")
@@ -171,40 +171,22 @@ import Testing
         await index.scan(directory: sandbox.media)
         let model = sandbox.model(index: index)
         model.isHubActive = true
+        // Before the first snapshot it is not known whether a remembered login is coming.
+        #expect(!model.showsAuthCard)
         await model.start()
 
-        #expect(model.filter == .all)
-        #expect(!model.showsAuthCard)
-        #expect(model.cards.map(\.title) == ["alpha", "beta"])
-
-        model.filter = .history
-        await model.settle()
-        #expect(model.showsAuthCard)
-        #expect(model.cards.isEmpty)
-
-        // A search looks through the indexed videos, so the sign-in card gives way to its result.
+        for filter in [VideoFeedFilter.all, .history, .liked, .topRated, .mostWatched] {
+            model.filter = filter
+            await model.settle()
+            #expect(model.showsAuthCard)
+            #expect(model.cards.isEmpty)
+        }
+        model.filter = .all
         model.searchText = "bet"
         model.submitSearch()
         await model.settle()
-        #expect(!model.showsAuthCard)
-        #expect(model.cards.map(\.title) == ["beta"])
-
-        // The header's button asks for the card on "Keşfet" too.
-        model.clearSearch()
-        model.filter = .all
-        model.requestSignIn()
         #expect(model.showsAuthCard)
-        model.filter = .all
-        #expect(model.showsAuthCard)
-        model.filter = .liked
-        model.filter = .all
-        #expect(!model.showsAuthCard)
-
-        // Pressing the pill of the tab that is already open puts the card away too.
-        model.requestSignIn()
-        #expect(model.showsAuthCard)
-        model.select(.all)
-        #expect(!model.showsAuthCard)
+        #expect(model.cards.isEmpty)
     }
 
     @Test func discoverShowsIndexedVideosAndOrdersLoggedInOnesByEngagement() async throws {
@@ -215,11 +197,11 @@ import Testing
         let index = sandbox.makeIndex()
         await index.crawl(from: sandbox.media, maxDepth: 2)
 
-        // Logged out: every indexed video, by name.
+        // Logged out: none of them.
         let model = sandbox.model(index: index)
         model.isHubActive = true
         await model.start()
-        #expect(model.cards.map(\.title) == ["alpha", "beta", "gamma"])
+        #expect(model.cards.isEmpty)
 
         // Logged in: the watched one first, the rest in the store's order.
         #expect(await model.register(username: "Ali", password: "pw"))
@@ -237,6 +219,8 @@ import Testing
         let model = sandbox.model(index: index, services: sandbox.services(discoveredLimit: 2))
         model.isHubActive = true
         await model.start()
+        #expect(await model.register(username: "Ali", password: "pw"))
+        await model.settle()
         #expect(model.cards.count == 2)
 
         // A search reaches past the newest few: the best name matches are asked for as well.
@@ -254,6 +238,8 @@ import Testing
         let model = sandbox.model(index: index)
         model.isHubActive = true
         await model.start()
+        #expect(await model.register(username: "Ali", password: "pw"))
+        await model.settle()
         #expect(model.cards.map(\.title) == ["alpha"])
 
         try sandbox.file("beta.mp4")
@@ -709,7 +695,8 @@ import Testing
         let sandbox = try PlatformSandbox()
         let first = sandbox.model()
         await first.start()
-        #expect(await first.register(username: "Ali", password: "pw", ))
+        first.rememberMe = true
+        #expect(await first.register(username: "Ali", password: "pw"))
         // A new launch with the same file and keychain is logged in from the start.
         let second = sandbox.model()
         await second.start()
@@ -733,21 +720,41 @@ import Testing
         #expect(model.registeredUsernames.isEmpty)
     }
 
-    @Test func rememberMeAndLastUsernameComeFromTheProfile() async throws {
+    @Test func rememberMeIsOffByDefaultAndLoggingOutStaysLoggedOut() async throws {
         let sandbox = try PlatformSandbox()
         let model = sandbox.model()
         await model.start()
-        #expect(model.rememberMe)
-        model.rememberMe = false
+        #expect(!model.rememberMe)
         #expect(await model.register(username: "Ali", password: "pw"))
         #expect(model.lastUsername == "Ali")
-        #expect(model.store.rememberMe == false)
         // Not remembered: a new launch is logged out.
         let next = sandbox.model()
         await next.start()
         #expect(!next.isLoggedIn)
+        #expect(!next.rememberMe)
         #expect(next.lastUsername == "Ali")
         #expect(next.registeredUsernames == ["Ali"])
+
+        next.rememberMe = true
+        #expect(await next.login(username: "Ali", password: "pw"))
+        next.logout()
+        await next.settle()
+        #expect(!next.rememberMe)
+        let after = sandbox.model()
+        await after.start()
+        #expect(!after.isLoggedIn)
+    }
+
+    @Test func loginAndLogoutAreReported() async throws {
+        let sandbox = try PlatformSandbox()
+        let model = sandbox.model()
+        let log = LoginStateLog()
+        model.onLoginStateChange = { log.states.append($0) }
+        await model.start()
+        #expect(await model.register(username: "Ali", password: "pw"))
+        model.logout()
+        #expect(log.states == [true, false])
+        await model.settle()
     }
 
     // MARK: - Text
@@ -774,6 +781,11 @@ import Testing
         #expect(PathText.folderLine("/") == "/")
         #expect(PathText.folderLine("").isEmpty)
     }
+}
+
+@MainActor
+private final class LoginStateLog {
+    var states: [Bool] = []
 }
 
 /// Records on which thread the store reaches into the secret store, which it does inside the PBKDF2 calls.

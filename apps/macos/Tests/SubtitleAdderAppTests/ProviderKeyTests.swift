@@ -292,12 +292,32 @@ import Testing
         vm.addProvider(openAI(), key: "")
         #expect(vm.activeProviderMissingKey != nil)
         for (preset, url) in [("lan", "10.0.0.2:11434"), ("custom", "http://nas.local:1234/v1"),
-                              ("custom", "https://llm.example.com/v1"), ("openai", "http://192.168.1.5:8080/v1")] {
+                              ("openai", "http://192.168.1.5:8080/v1")] {
             vm.addProvider(TranslationProviderProfile(name: "S", presetID: preset, baseURL: url), key: "")
             #expect(vm.activeProviderMissingKey == nil, "\(preset) \(url)")
         }
         vm.addProvider(openAI(), key: "sk-1")
         #expect(vm.activeProviderMissingKey == nil)
+    }
+
+    @Test func aCustomCloudServerWithoutAKeyIsRefused() {
+        let env = Env()
+        let (vm, _) = makeModel(env)
+        vm.addProvider(
+            TranslationProviderProfile(name: "S", presetID: "custom", baseURL: "https://llm.example.com/v1"), key: "")
+        #expect(vm.activeProviderMissingKey != nil)
+    }
+
+    @Test func theStoredKeyIsNotTestedAgainstAnotherServer() {
+        let profile = openAI()
+        var draft = ProviderDraft(editing: profile, key: .present("sk-cloud"))
+        #expect(draft.effectiveKey == "sk-cloud")
+        draft.apply(preset: .preset(id: "lan"))
+        #expect(draft.effectiveKey.isEmpty)
+        // Saving still leaves the stored key alone, and going back to its server uses it again.
+        #expect(draft.keyToSave == nil)
+        draft.baseURL = profile.baseURL
+        #expect(draft.effectiveKey == "sk-cloud")
     }
 
     // MARK: - Editing a provider never deletes its key by itself

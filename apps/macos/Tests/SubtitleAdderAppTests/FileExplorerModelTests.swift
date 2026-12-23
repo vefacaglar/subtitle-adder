@@ -503,6 +503,29 @@ private func names(_ files: [IndexedMediaFile]) -> [String] { files.map(\.fileNa
         #expect(Set(names(outside)) == ["alpha2.mp4", "alpha3.mov", "inner.mp4"])
     }
 
+    @Test func withoutAProfileTheSearchStaysInTheFolderOnShow() async throws {
+        let box = try ExplorerSandbox()
+        try searchTree(box)
+        let index = box.index()
+        await index.crawl(from: box.url("Other"))
+        let model = box.model(index: index)
+        await model.navigate(to: box.url("Movies"))
+        model.searchQuery = "alph"
+        await model.waitForSearch()
+        let everything = names(model.files)
+
+        // A logout while the search is open takes the index's hits away.
+        model.searchesIndex = false
+        await model.waitForSearch()
+        let inFolder = model.files
+        #expect(inFolder.count < everything.count)
+        #expect(inFolder.allSatisfy { $0.fullPath.hasPrefix(box.moviesFolder) })
+
+        model.searchesIndex = true
+        await model.waitForSearch()
+        #expect(names(model.files) == everything)
+    }
+
     @Test func searchIgnoresCaseAndDiacriticsAndTheTurkishDotlessI() async throws {
         let box = try ExplorerSandbox()
         try box.file("Movies/Çalışma Notları.mp4")

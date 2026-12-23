@@ -1,8 +1,8 @@
 import LibraryKit
 import SwiftUI
 
-/// The "Platform" tab: search, filter pills, the user's lists, and the videos as cards. Logged out, a personal tab
-/// shows the sign-in card instead.
+/// The "Platform" tab: search, filter pills, the user's lists, and the videos as cards. Logged out, every tab shows
+/// the sign-in card instead.
 struct PlatformView: View {
     let model: VideoPlatformModel
     /// Opens a video in the player and starts it.
@@ -18,7 +18,9 @@ struct PlatformView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                    .disabled(!model.isLoggedIn)
                 filterBar
+                    .disabled(!model.isLoggedIn)
                 if model.isLoggedIn { listsBar }
             }
             .padding(.horizontal, 16)
@@ -87,10 +89,10 @@ struct PlatformView: View {
         }
     }
 
-    /// Searching on "Keşfet" (and while logged out) looks through every indexed video; on the personal tabs the search
-    /// narrows the tab, and the placeholder says so.
+    /// Searching on "Keşfet" looks through every indexed video; on the personal tabs the search narrows the tab, and
+    /// the placeholder says so.
     private var searchPlaceholder: String {
-        model.filter == .all || !model.isLoggedIn
+        model.filter == .all
             ? L("İndekslenen tüm videolarda ara (yazıp Enter'a basın)…")
             : L("Bu listede ara (yazıp Enter'a basın)…")
     }
@@ -107,8 +109,6 @@ struct PlatformView: View {
                     Button(L("Geçmişi temizle")) { confirmingClearHistory = true }
                 }
                 Button(L("Çıkış yap")) { model.logout() }
-            } else {
-                Button(L("Giriş yap / Profil oluştur")) { model.requestSignIn() }
             }
         }
     }
@@ -134,7 +134,7 @@ struct PlatformView: View {
     }
 
     private func pill(_ title: String, filter: VideoFeedFilter) -> some View {
-        Button(title) { model.select(filter) }
+        Button(title) { model.filter = filter }
             .buttonStyle(PillButtonStyle(isSelected: model.filter == filter))
             .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
     }
@@ -181,7 +181,7 @@ struct PlatformView: View {
     private func listPill(_ list: UserVideoList) -> some View {
         let selected = model.filter == .customList(list.id)
         return HStack(spacing: 2) {
-            Button("\(list.name) (\(model.visibleCount(of: list)))") { model.select(.customList(list.id)) }
+            Button("\(list.name) (\(model.visibleCount(of: list)))") { model.filter = .customList(list.id) }
                 .buttonStyle(PillButtonStyle(isSelected: selected))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             if selected {

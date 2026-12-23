@@ -27,8 +27,10 @@ struct SubtitleAdderApp: App {
         // Nothing runs yet, so the engine's scratch folder from earlier sessions can go.
         WorkingDirectory.cleanUp()
         let catalog = ModelCatalog()
-        // The real providers file and session-only keys; the view model migrates the older single LAN server settings once.
-        let model = SubtitleViewModel(catalog: catalog, providerStore: TranslationProviderStore())
+        // API keys and the remembered login, encrypted in the app data folder.
+        let secrets = EncryptedSecretStore()
+        // The real providers file; the view model migrates the older single LAN server settings once.
+        let model = SubtitleViewModel(catalog: catalog, providerStore: TranslationProviderStore(secrets: secrets))
         _catalog = State(initialValue: catalog)
         _vm = State(initialValue: model)
         let opener = ExternalOpenCoalescer { model.openExternalFiles($0) }
@@ -39,7 +41,10 @@ struct SubtitleAdderApp: App {
         // The real profiles file; the platform shares the explorer's media index. The file is not read
         // here (this is the main thread): the platform's `start()` reads it on a background queue.
         let platform = VideoPlatformModel(
-            store: ProfileStore(readsFileImmediately: false), index: explorer.index, allowsRememberedLogin: false)
+            store: ProfileStore(secretStore: secrets, readsFileImmediately: false), index: explorer.index)
+        // Without a profile the sidebar's search stays inside the folder on show.
+        explorer.searchesIndex = false
+        platform.onLoginStateChange = { explorer.searchesIndex = $0 }
         _platform = State(initialValue: platform)
         // A subtitle written next to a video gets its badge in the sidebar.
         model.onSubtitleSaved = { url in

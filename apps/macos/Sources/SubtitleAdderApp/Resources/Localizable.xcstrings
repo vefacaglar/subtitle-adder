@@ -97,18 +97,18 @@
         }
       }
     },
-    "%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir.": {
+    "%@ için API anahtarı yok. Ayarlar'dan API anahtarını gir.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ için API anahtarı yok. Anahtarlar yalnızca uygulama açıkken saklanır; Ayarlar'dan API anahtarını yeniden gir."
+            "value": "%@ için API anahtarı yok. Ayarlar'dan API anahtarını gir."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "There is no API key for %@. Keys are only kept while the app is open; enter the API key again in Settings."
+            "value": "There is no API key for %@. Enter the API key in Settings."
           }
         }
       }
@@ -6097,18 +6097,18 @@
         }
       }
     },
-    "API anahtarı uygulama kapanana kadar bellekte tutulur.": {
+    "API anahtarı bu Mac'te şifrelenmiş olarak saklanır.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "API anahtarı uygulama kapanana kadar bellekte tutulur."
+            "value": "API anahtarı bu Mac'te şifrelenmiş olarak saklanır."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The API key stays in memory until the app quits."
+            "value": "The API key is stored encrypted on this Mac."
           }
         }
       }
@@ -6257,18 +6257,18 @@
         }
       }
     },
-    "Bu oturumdaki API anahtarı da silinir.": {
+    "Kayıtlı API anahtarı da silinir.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu oturumdaki API anahtarı da silinir."
+            "value": "Kayıtlı API anahtarı da silinir."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This also removes the API key for this session."
+            "value": "The saved API key is deleted too."
           }
         }
       }
