@@ -1,13 +1,16 @@
 """Engine CLI. With `--json` it writes one JSON event per line to stdout (the native apps read it).
 
 Events:
-  {"event": "stage", "stage": "extracting_audio|downloading_model|loading_model|transcribing|diarizing|segmenting|translating", "fraction": 0.42|null}
+  {"event": "stage", "stage": "extracting_audio|downloading_model|loading_model|transcribing|diarizing|segmenting|translating|extracting_subtitles",
+   "fraction": 0.42|null}
   {"event": "models", "models": [{"id", "kind", "backend", "languages", "size_mb", "disk_mb", "speed", "accuracy", "license", "downloaded"}]}
   {"event": "deleted", "id": "small", "freed_mb": 465}
   {"event": "partial", "language": "tr"|"?", "sentences": [...]}  (transcribe only: all lines so far, throttled)
   {"event": "result", "language": "tr", "duration": 12.3, "audio": "...", "outputs": [...], "sentences": [...]}
   {"event": "translation", "language": "es", "sentences": [...]}
   {"event": "tracks", "audio": [...], "subtitles": [...]}
+  {"event": "subtitles", "track": 3, "complete": false, "sentences": [...]}  (text track: all lines so far)
+  {"event": "pictures", "track": 4, "complete": false, "width", "height", "pictures": [...]}  (new ones only)
   {"event": "error", "message": "..."}
 """
 import argparse
@@ -75,6 +78,46 @@ def _tracks(args: argparse.Namespace) -> int:
     for kind, rows in (("audio", audio), ("subtitle", subtitle)):
         for row in rows:
             print(f"{row['index']:>3}  {kind:<9}{row['codec']:<20}{row['language'] or '-':<6}{row['title'] or ''}")
+    return 0
+
+
+def _extract_subtitles(args: argparse.Namespace) -> int:
+    from .embedded import extract_subtitles
+
+    def on_stage(stage: str, fraction: float | None) -> None:
+        if args.json:
+            _emit({"event": "stage", "stage": stage, "fraction": fraction})
+        elif fraction is None:
+            print(f"… {stage}", file=sys.stderr)
+
+    def on_text(sentences: list[Sentence], complete: bool) -> None:
+        if args.json:
+            _emit({
+                "event": "subtitles",
+                "track": args.track,
+                "complete": complete,
+                "sentences": [s.to_dict() for s in sentences],
+            })
+        elif complete:
+            sys.stdout.write(subtitles.render(sentences, "srt"))
+
+    def on_pictures(pictures: list[dict], width: int, height: int, complete: bool) -> None:
+        if args.json:
+            _emit({
+                "event": "pictures",
+                "track": args.track,
+                "complete": complete,
+                "width": width,
+                "height": height,
+                "pictures": pictures,
+            })
+        else:
+            for picture in pictures:
+                print(f"-> {picture['file']}")
+
+    video = args.video.resolve()
+    out_dir = None if args.out_dir is None else args.out_dir.resolve()
+    extract_subtitles(video, args.track, out_dir, pipeline.source_hash(video), on_stage, on_text, on_pictures)
     return 0
 
 
@@ -299,6 +342,13 @@ def build_parser() -> argparse.ArgumentParser:
     tk.add_argument("video", type=Path)
     tk.add_argument("--json", action="store_true", help="write a single JSON line")
     tk.set_defaults(handler=_tracks)
+
+    es = sub.add_parser("extract-subtitles", parents=[lang_parent], help="read an embedded subtitle track")
+    es.add_argument("video", type=Path)
+    es.add_argument("--track", type=int, required=True, metavar="N", help="stream index of the track (see tracks)")
+    es.add_argument("-o", "--out-dir", type=Path, default=None, help="folder for the pictures of a picture track")
+    es.add_argument("--json", action="store_true", help="write a JSON event stream to stdout")
+    es.set_defaults(handler=_extract_subtitles)
 
     t = sub.add_parser("transcribe", parents=[lang_parent, track_parent], help="generate subtitles from a video")
     t.add_argument("video", type=Path)

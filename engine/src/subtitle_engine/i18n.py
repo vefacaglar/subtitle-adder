@@ -169,6 +169,26 @@ MESSAGES: dict[str, dict[str, str]] = {
         "tr": "Dosyada {index} numaralı bir ses izi yok.",
         "en": "The file has no audio track number {index}.",
     },
+    "not_subtitle_track": {
+        "tr": "Dosyada {index} numaralı, desteklenen bir altyazı izi yok.",
+        "en": "The file has no supported subtitle track number {index}.",
+    },
+    "subtitle_out_dir_required": {
+        "tr": "Resim tabanlı altyazı izi için bir çıktı klasörü (--out-dir) gerekiyor.",
+        "en": "A picture subtitle track needs an output folder (--out-dir).",
+    },
+    "subtitle_too_large": {
+        "tr": "Altyazı izi okunamayacak kadar büyük.",
+        "en": "The subtitle track is too large to read.",
+    },
+    "subtitle_pictures_unreadable": {
+        "tr": "Altyazı resimleri okunamadı.",
+        "en": "Could not read the subtitle pictures.",
+    },
+    "subtitle_write_failed": {
+        "tr": "Altyazı resimleri kaydedilemedi: {error}",
+        "en": "Could not save the subtitle pictures: {error}",
+    },
     "unknown_format": {
         "tr": "Bilinmeyen format: {format}",
         "en": "Unknown format: {format}",
