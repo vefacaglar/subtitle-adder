@@ -78,7 +78,8 @@ struct ContentView: View {
         // The platform hears about it after the player has let go of the old video, so it can still report where that
         // was.
         .onChange(of: vm.video, initial: true) { _, url in
-            player.load(url, autoPlay: vm.autoPlayVideo || forcePlay)
+            player.load(url, autoPlay: vm.autoPlayVideo || forcePlay, audio: url.flatMap { vm.audioChoice(for: $0) })
+            vm.showTracks(of: url)
             forcePlay = false
             platform.playerVideoChanged(to: url, countsAsOpen: true)
         }
@@ -95,6 +96,10 @@ struct ContentView: View {
             if workspace != .editor { player.pause() }
         }
         .onChange(of: vm.sentences, initial: true) { _, list in player.setSentences(list) }
+        // The app draws the video's subtitles itself; AVFoundation's own would be drawn over them.
+        .onChange(of: vm.media.tracks) { _, tracks in
+            player.suppressesNativeSubtitles = !(tracks?.subtitles.isEmpty ?? true)
+        }
         .fileImporter(isPresented: $pickingVideo, allowedContentTypes: MediaFileTypes.pickerTypes, onCompletion: videoPicked)
         // A second importer on the same view isn't presented reliably, so it hangs off a background.
         .background {
@@ -132,6 +137,9 @@ struct ContentView: View {
         )
         chrome.onShortcut = { shortcut, isRepeat in actions.perform(shortcut, isRepeat: isRepeat) }
         chrome.isPanelHidden = { vm.hideSubtitlePanel }
+        player.onNativeAudioSelected = { vm.playerChoseAudio(position: $0) }
+        player.onNativeSubtitleSelected = { vm.playerChoseSubtitle(position: $0, count: $1) }
+        player.onAudioTrackFailed = { vm.audioTrackFailed($0, keeping: $1) }
         // The window closing or becoming key matters to the platform, whichever way SwiftUI tears the view down.
         chrome.onClose = { detachWindow() }
         chrome.onBecomeKey = { platform.claimPlayback(windowToken) }
@@ -149,6 +157,9 @@ struct ContentView: View {
         chrome.isPanelHidden = { false }
         chrome.onClose = nil
         chrome.onBecomeKey = nil
+        player.onNativeAudioSelected = nil
+        player.onNativeSubtitleSelected = nil
+        player.onAudioTrackFailed = nil
     }
 
     /// Everything right of the sidebar: the workspace switcher, the editor or the playlist, and the status bar.
@@ -257,8 +268,35 @@ struct ContentView: View {
             hideSubtitlePanel: $vm.hideSubtitlePanel,
             isFullScreen: chrome.isFullScreen,
             toggleFullScreen: { chrome.toggleFullScreen() },
-            platform: platform
+            platform: platform,
+            trackMenu: trackMenu,
+            chooseTrack: { chooseTrack($0) },
+            pictures: vm.media.pictures
         )
+    }
+
+    private var trackMenu: TrackMenu {
+        guard let tracks = vm.media.tracks else { return TrackMenu() }
+        // The player's own track, else the choice, else what plays without one (a playback copy holds the first).
+        let chosen = vm.video.flatMap { vm.audioChoice(for: $0)?.position }
+        let standard = player.playsPreview ? 0 : tracks.audio.firstIndex(where: \.isDefault) ?? 0
+        let read: (track: Int, fraction: Double?)? = vm.media.read.flatMap { $0.session === vm.foreground ? (track: $0.track, fraction: $0.fraction) : nil }
+        return TrackMenu.build(
+            tracks, activeAudio: chosen ?? player.audioPosition ?? standard, reading: read,
+            loaded: vm.foreground.embeddedTrack, loadedPristine: vm.foreground.isEmbeddedPristine,
+            shownPictures: vm.media.pictureTrack
+        )
+    }
+
+    private func chooseTrack(_ choice: TrackChoice) {
+        switch choice {
+        case .audio(let stream):
+            if let audio = vm.chooseAudio(stream: stream) { player.selectAudio(audio) }
+        case .subtitle(let stream):
+            vm.chooseSubtitleTrack(stream)
+        case .subtitlesOff:
+            vm.turnSubtitlesOff()
+        }
     }
 
     /// The video picker answered. Asks first when opening would stop a running job or drop edited lines; "Komple çevir"
@@ -322,7 +360,7 @@ struct ContentView: View {
             ToolbarItem {
                 Button(L("Çevir…"), systemImage: "translate") { vm.translate() }
                     .labelStyle(.titleAndIcon)
-                    .disabled(vm.isWorking)
+                    .disabled(vm.isWorking || vm.isFillingFromVideo(vm.foreground))
                     .help(L("Tüm satırları seçili hedef dile yerel modelle çevir"))
             }
         }
@@ -470,9 +508,31 @@ struct ContentView: View {
         }
     }
 
+    private func trackNoticeView(_ notice: LocalizedMessage) -> some View {
+        HStack(spacing: 4) {
+            Label(notice.text, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(notice.text)
+            Button(L("Kapat"), systemImage: "xmark.circle.fill") { vm.media.notice = nil }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(L("Kapat"))
+        }
+    }
+
     private var statusBar: some View {
         HStack(spacing: 10) {
+            if let reading = vm.subtitleReadText {
+                ProgressView().controlSize(.small)
+                Text(reading)
+            }
             switch vm.status {
+            case .idle where vm.subtitleReadText != nil:
+                EmptyView()
             case .idle where vm.isAsyncTranslating:
                 // Background translation with nothing else running.
                 if let fraction = vm.asyncTranslationFraction {
@@ -510,6 +570,9 @@ struct ContentView: View {
                 // Playback only; generating subtitles still works (the engine decodes the audio itself). Shown next to
                 // the status, never instead of it, and can be dismissed.
                 playbackNoticeView(notice)
+            }
+            if let notice = vm.media.notice {
+                trackNoticeView(notice)
             }
             Spacer()
             if let notice = vm.modelNotice {

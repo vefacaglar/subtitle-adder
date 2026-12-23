@@ -44,8 +44,8 @@ import Testing
 
     @Test func wmvUsesThePreviewBeforeLoadingANativeItem() async throws {
         let source = URL(filePath: "/fixture.WMV")
-        let player = PlayerModel(preparePreview: { url in
-            #expect(url == source)
+        let player = PlayerModel(preparePreview: { url, audioTrack in
+            #expect(url == source && audioTrack == nil)
             throw Boom()
         })
         player.load(source)

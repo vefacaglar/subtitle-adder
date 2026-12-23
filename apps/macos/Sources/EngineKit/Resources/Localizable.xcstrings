@@ -176,6 +176,22 @@
           }
         }
       }
+    },
+    "Motor parça listesi yazmadı.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor parça listesi yazmadı."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine did not write a track list."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

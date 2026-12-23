@@ -16,10 +16,10 @@ final class PlaybackPreview: Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    static func prepare(_ source: URL) async throws -> PlaybackPreview {
+    static func prepare(_ source: URL, audioTrack: Int?) async throws -> PlaybackPreview {
         guard let command = EngineCommand.locate() else { throw EngineError.notFound }
         let preview = try PlaybackPreview()
-        try await EngineClient(command: command).makePreview(of: source, at: preview.url)
+        try await EngineClient(command: command).makePreview(of: source, at: preview.url, audioTrack: audioTrack)
         return preview
     }
 }

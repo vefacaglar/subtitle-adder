@@ -38,6 +38,7 @@ extension SubtitleViewModel {
             return false
         }
         stopJob(of: session)
+        stopEmbeddedRead(of: session)
         if session === foreground { undoManager?.removeAllActions() }
         session.load(subtitle: url, lines: parsed)
         return true
@@ -111,7 +112,7 @@ extension SubtitleViewModel {
     var canPickVideo: Bool { workspace == .editor }
 
     /// Whether the lines can be exported: there are some and no job is rewriting them.
-    var canExport: Bool { !sentences.isEmpty && !isWorking }
+    var canExport: Bool { !sentences.isEmpty && !isWorking && !isFillingFromVideo(foreground) }
 
     /// Whether "Altyazıyı kaydet" is enabled: exportable lines and a place to write them (the video's or the loaded
     /// subtitle's folder).
@@ -120,7 +121,8 @@ extension SubtitleViewModel {
     /// Whether the session's lines can be written: there are some, no job is rewriting them and there is a place for
     /// the file (the video's or the loaded subtitle's folder).
     func canSave(_ session: VideoSession) -> Bool {
-        !session.sentences.isEmpty && !session.isWorking && (session.video != nil || session.loadedSubtitle != nil)
+        !session.sentences.isEmpty && !session.isWorking && !isFillingFromVideo(session)
+            && (session.video != nil || session.loadedSubtitle != nil)
     }
 
     /// Whether the export carries the translation: chosen, and there is one.
@@ -185,7 +187,7 @@ extension SubtitleViewModel {
     @discardableResult
     func saveSubtitle(of session: VideoSession, translated: Bool? = nil, format: SubtitleFormat) async -> URL? {
         let useTranslation = (translated ?? (session.exportLanguage == .translated)) && session.hasTranslations
-        guard let url = subtitleSaveURL(for: session, format: format) else { return nil }
+        guard !isFillingFromVideo(session), let url = subtitleSaveURL(for: session, format: format) else { return nil }
         // The render is awaited; a subtitle file may be loaded onto the video meanwhile. What follows belongs to the
         // lines this save started for.
         let savedLoadedSubtitle = session.loadedSubtitle

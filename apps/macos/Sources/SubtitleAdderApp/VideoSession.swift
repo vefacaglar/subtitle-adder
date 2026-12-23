@@ -24,11 +24,15 @@ final class VideoSession {
 
     var sentences: [Sentence] = [] {
         // Removed lines (and snapshots from a running job) can't stay selected.
-        didSet { if !selectedUIDs.isEmpty || selection != nil { setSelectedLines(selectedUIDs, active: selection) } }
+        didSet {
+            revision &+= 1
+            if !selectedUIDs.isEmpty || selection != nil { setSelectedLines(selectedUIDs, active: selection) }
+        }
     }
     /// Translations keyed by the line's stable `uid`; marked "eski" (stale) when the text is edited.
     var translations: [UUID: TranslationEntry] = [:] {
         didSet {
+            revision &+= 1
             if translations.isEmpty { exportLanguage = .original }
         }
     }
@@ -95,7 +99,25 @@ final class VideoSession {
         didSet { if savedSubtitleName != nil { hasUnsavedEdits = false } }
     }
     /// The lines or their translations were edited, or a translation was applied, since they were opened or last saved.
-    var hasUnsavedEdits = false
+    var hasUnsavedEdits = false {
+        didSet { if hasUnsavedEdits { embeddedTouched = true } }
+    }
+
+    // MARK: - Lines read from the video
+
+    /// The stream index of the video's own text track the lines were read from; `nil` for any other lines.
+    var embeddedTrack: Int?
+    /// The read of that track got to its end.
+    var embeddedComplete = false
+    /// The user changed those lines (or their translation) since they were read.
+    var embeddedTouched = false
+    /// Lines read from the video that are still exactly the track's. They are not the user's work: nothing asks before
+    /// dropping them, nothing writes them by itself, and a batch run treats the video as having no lines.
+    var isEmbeddedPristine: Bool { embeddedTrack != nil && !embeddedTouched && savedSubtitleName == nil }
+    /// No lines the user made or opened.
+    var hasNoUserLines: Bool { sentences.isEmpty || isEmbeddedPristine }
+    /// Counts the changes of lines and translations, so that a late read can tell that it is outdated.
+    @ObservationIgnored private(set) var revision = 0
 
     // MARK: - Status
 
@@ -198,6 +220,8 @@ final class VideoSession {
     var isReconstructible: Bool {
         guard job == nil, !isWorking, !hasUnsavedEdits else { return false }
         if case .failed = status { return false }
+        // Opening the video again reads the track again.
+        if isEmbeddedPristine, translations.isEmpty { return true }
         // The result of a playlist run, saved next to the video, is what opening the video loads again.
         if savedByRun { return true }
         // Lines from a subtitle file only come back when it is the file the video opens with by itself.
@@ -237,10 +261,37 @@ final class VideoSession {
         linesSourceLanguage = nil
         loadedSubtitle = nil
         savedByRun = false
+        forgetEmbeddedTrack()
+    }
+
+    private func forgetEmbeddedTrack() {
+        embeddedTrack = nil
+        embeddedComplete = false
+        embeddedTouched = false
+    }
+
+    /// Lines of the video's own text track `track` (the first snapshot of a read, or its whole result).
+    func load(embeddedTrack track: Int, lines: [Sentence], complete: Bool, language: String?) {
+        resetForNewRun()
+        detectedLanguage = language
+        displayMode = .original
+        exportLanguage = .original
+        sentences = lines
+        embeddedTrack = track
+        embeddedComplete = complete
+        status = .finished
+    }
+
+    /// Takes lines read from the video out again; the session is empty afterwards.
+    func dropEmbeddedLines() {
+        guard isEmbeddedPristine else { return }
+        resetForNewRun()
+        status = .idle
     }
 
     /// Lines from a subtitle file: translations, edits and the display choice go back to the original.
     func load(subtitle url: URL, lines: [Sentence]) {
+        forgetEmbeddedTrack()
         loadedSubtitle = url
         savedByRun = false
         savedSubtitleName = nil

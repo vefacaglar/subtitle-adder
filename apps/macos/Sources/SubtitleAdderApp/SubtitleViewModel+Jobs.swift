@@ -35,7 +35,7 @@ extension SubtitleViewModel {
     }
 
     /// Whether "Seçilenleri yeniden çevir" can start: at least one line is selected and nothing else is running.
-    var canTranslateSelected: Bool { !selectedUIDs.isEmpty && !isWorking }
+    var canTranslateSelected: Bool { !selectedUIDs.isEmpty && !isWorking && !isFillingFromVideo(foreground) }
 
     /// Sends the selected lines (all of them, translated or not) to the engine again and merges the results into the
     /// existing translations. Selection changes while the job runs don't change which lines it applies to.
@@ -49,6 +49,8 @@ extension SubtitleViewModel {
     func request(_ kind: JobKind, on session: VideoSession, settings: JobSettings? = nil) {
         // The playlist run owns the video while it works on it; stopping the run is the way to get it back.
         guard session.batchItemID == nil else { return }
+        // Generating replaces the lines; a track still being read into them stops first.
+        if case .generate = kind { stopEmbeddedRead(of: session) }
         let settings = settings ?? currentJobSettings()
         guard preflight(kind, on: session, settings: settings) else { return }
         noteRecentJob(session)
@@ -227,6 +229,7 @@ extension SubtitleViewModel {
     /// queue (the run took the lane) and never chains into a translation (the run hands it off afterwards).
     func startGenerate(_ session: VideoSession, thenTranslate: Bool, settings: JobSettings, batchItem: UUID?) {
         guard let video = session.video else { return }
+        stopEmbeddedRead(of: session)
         guard let engine = catalog.engine else {
             engineMissing(session)
             return
@@ -248,7 +251,8 @@ extension SubtitleViewModel {
             language: settings.language.isEmpty ? nil : settings.language,
             model: settings.model,
             diarize: settings.diarize,
-            speakers: settings.speakerCount >= 2 ? settings.speakerCount : nil
+            speakers: settings.speakerCount >= 2 ? settings.speakerCount : nil,
+            audioTrack: transcriptionAudioTrack(for: video)
         )
         let runningModel = settings.model
         let tracker = DownloadPhaseTracker(
@@ -309,7 +313,7 @@ extension SubtitleViewModel {
                         // The app doesn't use the extracted WAV, so it goes right away instead of waiting for the
                         // quit cleanup; the subtitle outputs and engine checkpoints stay in the working folder until then.
                         try? FileManager.default.removeItem(atPath: result.audio)
-                    case .translation:
+                    case .translation, .tracks, .subtitles, .pictures:
                         break
                     case .error(let message):
                         failed = true
@@ -388,7 +392,8 @@ extension SubtitleViewModel {
     func prepareTranslation(
         _ session: VideoSession, reuseExisting: Bool, only selectedLines: Set<UUID>?, settings: JobSettings
     ) -> TranslationPlan? {
-        guard !session.sentences.isEmpty else { return nil }
+        // A track that is still being read into the list is translated once it is all there.
+        guard !session.sentences.isEmpty, !isFillingFromVideo(session) else { return nil }
         let selectedRequest = selectedLines.map { wanted in session.sentences.filter { wanted.contains($0.uid) } }
         if let selectedRequest, selectedRequest.isEmpty { return nil }
         guard let engine = catalog.engine else {
@@ -527,7 +532,7 @@ extension SubtitleViewModel {
                                 preserveOtherLanguages: plan.selectedRequest != nil, reviewFallback: plan.baseline,
                                 to: session
                             )
-                        case .result, .partial:
+                        case .result, .partial, .tracks, .subtitles, .pictures:
                             break
                         case .error(let message):
                             failed = true

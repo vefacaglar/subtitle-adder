@@ -125,6 +125,9 @@ final class SubtitleViewModel {
     /// cleared whenever another video comes to the front.
     @ObservationIgnored weak var undoManager: UndoManager?
 
+    /// Audio and subtitle tracks of the video on screen. See `SubtitleViewModel+MediaTracks.swift`.
+    let media = MediaTracksState()
+
     /// Shared model catalog; the toolbar and Settings use the same list.
     let catalog: ModelCatalog
 
@@ -400,6 +403,11 @@ final class SubtitleViewModel {
                 return L("Çevriliyor… %lld%%", percent(fraction))
             }
             return L("Çevriliyor…")
+        case .extractingSubtitles:
+            if let fraction {
+                return L("Okunuyor… %lld%%", percent(fraction))
+            }
+            return L("Altyazı okunuyor…")
         case .unknown:
             return L("Çalışıyor…")
         }

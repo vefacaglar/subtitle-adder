@@ -120,11 +120,14 @@ public struct EngineClient: Sendable {
         public var diarize: Bool
         /// Known speaker count (`--speakers`); `nil` means automatic. Only used with `diarize`.
         public var speakers: Int?
+        /// Container stream index of the audio track to transcribe (`--audio-track`); `nil` leaves it to the engine.
+        public var audioTrack: Int?
 
         public init(
             language: String? = nil, model: String = "small", formats: [SubtitleFormat] = [.srt],
-            diarize: Bool = false, speakers: Int? = nil
+            diarize: Bool = false, speakers: Int? = nil, audioTrack: Int? = nil
         ) {
+            self.audioTrack = audioTrack
             self.diarize = diarize
             self.speakers = speakers
             self.language = language
@@ -148,23 +151,51 @@ public struct EngineClient: Sendable {
             args.append("--diarize")
             if let speakers = options.speakers { args += ["--speakers", String(speakers)] }
         }
+        if let audioTrack = options.audioTrack { args += ["--audio-track", String(audioTrack)] }
         return args
     }
 
     /// Extracts the 16 kHz mono WAV of a video without transcribing it (`extract-audio --json`): `.stage` events
     /// for `extracting_audio`, then a `.result` whose `audio` is the WAV path (`sentences` and `outputs` are empty,
     /// `language` is `"?"`). If the stream is cancelled, the engine is stopped.
-    public func extractAudio(video: URL, outDir: URL) -> AsyncThrowingStream<EngineEvent, Error> {
-        stream(Self.extractAudioArguments(video: video, outDir: outDir), stdin: nil)
+    public func extractAudio(video: URL, outDir: URL, audioTrack: Int? = nil) -> AsyncThrowingStream<EngineEvent, Error> {
+        stream(Self.extractAudioArguments(video: video, outDir: outDir, audioTrack: audioTrack), stdin: nil)
     }
 
     /// Arguments `extractAudio` would pass; exposed for tests.
-    static func extractAudioArguments(video: URL, outDir: URL) -> [String] {
-        ["extract-audio", video.path, "--out-dir", outDir.path, "--json"]
+    static func extractAudioArguments(video: URL, outDir: URL, audioTrack: Int? = nil) -> [String] {
+        var args = ["extract-audio", video.path, "--out-dir", outDir.path, "--json"]
+        if let audioTrack { args += ["--audio-track", String(audioTrack)] }
+        return args
+    }
+
+    /// The audio and subtitle streams of `media` (`tracks --json`), read without decoding them.
+    public func tracks(of media: URL) async throws -> MediaTracks {
+        var found: MediaTracks?
+        for try await event in stream(["tracks", media.path, "--json"], stdin: nil) {
+            if case .tracks(let tracks) = event { found = tracks }
+        }
+        try Task.checkCancellation()
+        guard let found else {
+            throw EngineError.failed(engineString("Motor parça listesi yazmadı.", language: language))
+        }
+        return found
+    }
+
+    /// Reads one subtitle stream of `video` (`extract-subtitles`): `.stage` events, then `.subtitles` snapshots for a
+    /// text track or `.pictures` batches for an image track (whose PNG files land below `outDir`). If the stream is
+    /// cancelled, the engine is stopped.
+    public func extractSubtitles(video: URL, track: Int, outDir: URL) -> AsyncThrowingStream<EngineEvent, Error> {
+        stream(Self.extractSubtitlesArguments(video: video, track: track, outDir: outDir), stdin: nil)
+    }
+
+    /// Arguments `extractSubtitles` would pass; exposed for tests.
+    static func extractSubtitlesArguments(video: URL, track: Int, outDir: URL) -> [String] {
+        ["extract-subtitles", video.path, "--track", String(track), "--out-dir", outDir.path, "--json"]
     }
 
     /// Builds a temporary playback copy locally. Cancellation stops the encoder before returning to the caller.
-    public func makePreview(of source: URL, at output: URL) async throws {
+    public func makePreview(of source: URL, at output: URL, audioTrack: Int? = nil) async throws {
         try Task.checkCancellation()
         // Open the selected file in the app, which holds its access grant. The engine reads the inherited,
         // seekable descriptor and doesn't need separate permission to open files on the volume.
@@ -172,7 +203,9 @@ public struct EngineClient: Sendable {
         defer { if hasAccess { source.stopAccessingSecurityScopedResource() } }
         let inputFile = try FileHandle(forReadingFrom: source)
         defer { try? inputFile.close() }
-        let run = try start(["preview", "-", "--output", output.path, "--json"], stdin: nil, inputFile: inputFile)
+        var args = ["preview", "-", "--output", output.path, "--json"]
+        if let audioTrack { args += ["--audio-track", String(audioTrack)] }
+        let run = try start(args, stdin: nil, inputFile: inputFile)
         defer { run.cleanup() }
         try await withTaskCancellationHandler {
             var message: String?
@@ -320,6 +353,19 @@ public struct EngineClient: Sendable {
         }
     }
 
+    /// Long compute runs go below the app's priority so that playback and the interface stay smooth.
+    static func runsBelowNormalPriority(_ args: [String]) -> Bool {
+        ["transcribe", "translate", "extract-audio"].contains(args.first ?? "")
+    }
+
+    /// How much nicer than the app such a run is; its child processes inherit it.
+    static let niceIncrement: Int32 = 5
+
+    /// Set right after the spawn; a failure only means the run keeps the normal priority.
+    private static func lowerPriority(of pid: Int32) {
+        _ = setpriority(PRIO_PROCESS, id_t(pid), getpriority(PRIO_PROCESS, 0) + niceIncrement)
+    }
+
     /// `forTranslation` is true only for `translate`: it alone gets the external LLM's address, model and API key.
     private func start(
         _ args: [String], stdin input: Data?, forTranslation: Bool = false, inputFile: FileHandle? = nil
@@ -349,6 +395,7 @@ public struct EngineClient: Sendable {
         process.terminationHandler = { exit.fire($0.terminationStatus) }
         do {
             try process.run()
+            if Self.runsBelowNormalPriority(args) { Self.lowerPriority(of: process.processIdentifier) }
         } catch {
             try? FileManager.default.removeItem(at: log)
             throw EngineError.failed(engineString("Motor başlatılamadı: %@", language: lang, error.localizedDescription))

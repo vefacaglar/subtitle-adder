@@ -65,6 +65,8 @@ extension SubtitleViewModel {
         commitDraft()
         commitTranslationDraft()
         undoManager?.removeAllActions()
+        // A track read belongs to the video on screen; half-read lines go, so that the video reads them again.
+        stopEmbeddedRead()
         let old = foreground
         guard let video = old.video else {
             // Lines of a subtitle file on their own have no key to come back by: they and their job end here.

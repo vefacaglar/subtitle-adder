@@ -110,7 +110,7 @@ extension SubtitleViewModel {
                 case .error(let message):
                     engine.logDiagnostic("translation", "background batch of \(batch.count) lines failed: \(message)")
                     return false
-                case .result, .partial:
+                case .result, .partial, .tracks, .subtitles, .pictures:
                     break
                 }
             }

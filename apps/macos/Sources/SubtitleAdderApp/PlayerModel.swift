@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import EngineKit
 import Foundation
 import Observation
@@ -10,7 +10,7 @@ final class PlayerModel {
     @ObservationIgnored let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private let preparePreview: (@Sendable (URL) async throws -> PlaybackPreview)?
+    @ObservationIgnored private let preparePreview: (@Sendable (URL, Int?) async throws -> PlaybackPreview)?
     @ObservationIgnored private var preview: PlaybackPreview?
     @ObservationIgnored private var pendingPreviewSource: URL?
     @ObservationIgnored private var pendingPreviewPosition: Double?
@@ -26,6 +26,32 @@ final class PlayerModel {
     @ObservationIgnored private var timeline = PlaybackTimeline()
     /// The current load should start playing as soon as its item is ready (Settings > "Video açıldığında otomatik oynat").
     @ObservationIgnored private var autoPlayWhenReady = false
+
+    // MARK: Tracks
+
+    /// Position, among the file's audio tracks, of the one the player itself plays; `nil` while unknown.
+    private(set) var audioPosition: Int?
+    /// The engine's playback copy is on screen; it holds one audio track, the chosen one or the file's first.
+    private(set) var playsPreview = false
+    /// A new playback copy is being made for another audio track; the old one keeps playing meanwhile.
+    private(set) var isSwitchingAudio = false
+    /// The app draws the video's subtitles itself, so AVFoundation must not draw them too.
+    @ObservationIgnored var suppressesNativeSubtitles = false {
+        didSet { deselectNativeSubtitles() }
+    }
+    /// AVKit's own menu picked an audio track (its position).
+    @ObservationIgnored var onNativeAudioSelected: (@MainActor (Int) -> Void)?
+    /// AVKit's own menu picked a subtitle: its position and how many it offers.
+    @ObservationIgnored var onNativeSubtitleSelected: (@MainActor (Int, Int) -> Void)?
+    /// Another audio track could not be played; the previous choice (returned here) is still on.
+    @ObservationIgnored var onAudioTrackFailed: (@MainActor (String, AudioChoice?) -> Void)?
+    @ObservationIgnored private var audioChoice: AudioChoice?
+    @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var groupsLoaded = false
+    @ObservationIgnored private var selectionObserver: (any NSObjectProtocol)?
+    /// The file of the current load, when it can be turned into a playback copy.
+    @ObservationIgnored private var loadedSource: URL?
 
     /// Reports playback to the video platform: started, stopped at a position, jumped, or about to be replaced. Not
     /// observed by any view.
@@ -102,8 +128,10 @@ final class PlayerModel {
         player.replaceCurrentItem(with: nil)
     }
 
-    init(preparePreview: (@Sendable (URL) async throws -> PlaybackPreview)? = nil) {
+    init(preparePreview: (@Sendable (URL, Int?) async throws -> PlaybackPreview)? = nil) {
         self.preparePreview = preparePreview
+        // Which tracks play is the file's default or the user's choice, not the system's caption settings.
+        player.appliesMediaSelectionCriteriaAutomatically = false
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
             queue: .main
@@ -124,7 +152,7 @@ final class PlayerModel {
 
     /// Replaces the video. With `autoPlay` playback starts once the new item is ready (never for `nil`, and not when
     /// the video turns out to be unplayable).
-    func load(_ url: URL?, autoPlay: Bool = false) {
+    func load(_ url: URL?, autoPlay: Bool = false, audio: AudioChoice? = nil) {
         // Where the video being left was, before anything resets.
         if player.currentItem != nil { onPlaybackEvent?(.leaving(position)) }
         reportedPlaying = false
@@ -135,6 +163,12 @@ final class PlayerModel {
         isPreparingPreview = false
         pendingPreviewPosition = nil
         pendingPreviewSource = url.flatMap { $0.isFileURL && MediaFileTypes.isMedia($0) ? $0 : nil }
+        loadedSource = pendingPreviewSource
+        audioChoice = audio
+        audioPosition = nil
+        playsPreview = false
+        isSwitchingAudio = false
+        suppressesNativeSubtitles = false
         failure = nil
         failureReported = false
         autoPlayWhenReady = autoPlay && url != nil
@@ -157,6 +191,9 @@ final class PlayerModel {
     }
 
     private func install(_ url: URL, generation: Int) {
+        audibleGroup = nil
+        legibleGroup = nil
+        groupsLoaded = false
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         observe(item, generation: generation)
@@ -173,6 +210,14 @@ final class PlayerModel {
                 if !Task.isCancelled { itemFailed(error, generation: generation) }
                 return
             }
+            let audible = try? await asset.loadMediaSelectionGroup(for: .audible)
+            let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            audibleGroup = audible
+            legibleGroup = legible
+            groupsLoaded = true
+            deselectNativeSubtitles()
+            applyAudioChoice()
             guard let track = try? await asset.loadTracks(withMediaType: .video).first,
                   let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform),
                   !Task.isCancelled, generation == loadGeneration
@@ -202,13 +247,15 @@ final class PlayerModel {
     }
 
     private func startPreview(
-        of source: URL, using prepare: @escaping @Sendable (URL) async throws -> PlaybackPreview, generation: Int
+        of source: URL, using prepare: @escaping @Sendable (URL, Int?) async throws -> PlaybackPreview, generation: Int
     ) {
         pendingPreviewSource = nil
         isPreparingPreview = true
+        playsPreview = true
+        let audioTrack = audioChoice?.stream
         loadTask = Task { [weak self] in
             do {
-                let copy = try await prepare(source)
+                let copy = try await prepare(source, audioTrack)
                 guard let self, !Task.isCancelled, generation == loadGeneration else { return }
                 isPreparingPreview = false
                 preview = copy
@@ -232,7 +279,112 @@ final class PlayerModel {
     }
 
     func cancelPreview() {
-        if isPreparingPreview { loadTask?.cancel() }
+        if isPreparingPreview || isSwitchingAudio { loadTask?.cancel() }
+    }
+
+    // MARK: - Audio tracks
+
+    /// Switches playback to the chosen audio track: natively when AVFoundation sees the same tracks, else through a
+    /// playback copy of that track.
+    func selectAudio(_ choice: AudioChoice) {
+        let previous = audioChoice
+        guard choice != previous else { return }
+        audioChoice = choice
+        if isPreparingPreview {
+            // The copy under way has the old track.
+            guard let source = loadedSource, let preparePreview else { return }
+            loadTask?.cancel()
+            loadGeneration += 1
+            startPreview(of: source, using: preparePreview, generation: loadGeneration)
+        } else if playsPreview || isSwitchingAudio {
+            rebuildPreview(keeping: previous)
+        } else {
+            applyAudioChoice()
+        }
+    }
+
+    /// Pairs the choice with the player's own tracks by position. Waits (for `itemReady`) while they aren't known.
+    private func applyAudioChoice() {
+        guard groupsLoaded, !playsPreview, let item = player.currentItem else { return }
+        guard let choice = audioChoice else {
+            audioPosition = selectedPosition(in: audibleGroup, of: item)
+            return
+        }
+        if let audibleGroup, audibleGroup.options.count == choice.count,
+           audibleGroup.options.indices.contains(choice.position) {
+            // Set first: the selection notification of our own change must not report back.
+            audioPosition = choice.position
+            item.select(audibleGroup.options[choice.position], in: audibleGroup)
+            return
+        }
+        // Tracks that are not alternatives of one group are switched on and off one by one.
+        guard item.status == .readyToPlay, !isSwitchingAudio else { return }
+        let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        if tracks.count == choice.count {
+            for (position, track) in tracks.enumerated() { track.isEnabled = position == choice.position }
+            audioPosition = choice.position
+        } else {
+            rebuildPreview(keeping: nil)
+        }
+    }
+
+    /// Makes a playback copy with the chosen track while the current item goes on playing, then swaps it in at the
+    /// same position.
+    private func rebuildPreview(keeping previous: AudioChoice?) {
+        guard let source = loadedSource, let preparePreview else {
+            audioChoice = previous
+            onAudioTrackFailed?(L("Video oynatılamıyor"), previous)
+            return
+        }
+        let audioTrack = audioChoice?.stream
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        isSwitchingAudio = true
+        loadTask = Task { [weak self] in
+            do {
+                let copy = try await preparePreview(source, audioTrack)
+                guard let self, !Task.isCancelled, generation == loadGeneration else { return }
+                isSwitchingAudio = false
+                pendingPreviewPosition = currentTime
+                autoPlayWhenReady = autoPlayWhenReady || player.timeControlStatus != .paused
+                stopObservingItem()
+                preview = copy
+                playsPreview = true
+                install(copy.url, generation: generation)
+            } catch {
+                guard let self, !Task.isCancelled, generation == loadGeneration else { return }
+                isSwitchingAudio = false
+                audioChoice = previous
+                onAudioTrackFailed?(error.localizedDescription, previous)
+            }
+        }
+    }
+
+    private func selectedPosition(in group: AVMediaSelectionGroup?, of item: AVPlayerItem) -> Int? {
+        guard let group, let option = item.currentMediaSelection.selectedMediaOption(in: group) else { return nil }
+        return group.options.firstIndex(of: option)
+    }
+
+    private func deselectNativeSubtitles() {
+        guard suppressesNativeSubtitles, let legibleGroup, let item = player.currentItem else { return }
+        item.select(nil, in: legibleGroup)
+    }
+
+    /// The selection changed, by us or through AVKit's own menu; the app follows what was picked there.
+    private func mediaSelectionChanged() {
+        guard groupsLoaded, let item = player.currentItem else { return }
+        if !playsPreview, let position = selectedPosition(in: audibleGroup, of: item), position != audioPosition {
+            audioPosition = position
+            // AVKit's pick is what plays now; a later choice in the app's menu is applied again.
+            audioChoice = nil
+            onNativeAudioSelected?(position)
+        }
+        if suppressesNativeSubtitles, let legibleGroup,
+           let position = selectedPosition(in: legibleGroup, of: item) {
+            item.select(nil, in: legibleGroup)
+            onNativeSubtitleSelected?(position, legibleGroup.options.count)
+        }
     }
 
     /// Records that playback of the item loaded as `generation` failed; a stale generation is ignored. A missing error
@@ -277,12 +429,19 @@ final class PlayerModel {
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
             MainActor.assumeIsolated { self?.itemFailed(error, generation: generation) }
         }
+        selectionObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mediaSelectionChanged() }
+        }
     }
 
     private func stopObservingItem() {
         statusObservation = nil
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         failureObserver = nil
+        if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+        selectionObserver = nil
     }
 
     func setSentences(_ sentences: [Sentence]) {
@@ -294,6 +453,7 @@ final class PlayerModel {
     /// video was replaced meanwhile), a failed load and a load that already started are ignored.
     func itemReady(generation: Int) {
         guard generation == loadGeneration, failure == nil else { return }
+        applyAudioChoice()
         if let position = pendingPreviewPosition {
             pendingPreviewPosition = nil
             if position > 0 { seek(to: position) }

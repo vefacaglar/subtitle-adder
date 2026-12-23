@@ -20,11 +20,29 @@ struct PlayerView: View {
     /// The local video platform; its engagement bar (views, favorite, stars, lists) sits at the top left while a
     /// profile is logged in.
     var platform: VideoPlatformModel?
+    /// The video's audio and subtitle tracks to choose from; no control without them.
+    var trackMenu = TrackMenu()
+    var chooseTrack: (TrackChoice) -> Void = { _ in }
+    /// The image subtitle track drawn over the video.
+    var pictures: [PlacedPicture] = []
     private let overlay = OverlayStyleStorage()
     /// The pointer is over the player; the overlay panel stays visible then, and always while paused.
     @State private var isPointerInside = false
+    /// In full screen the pointer has not moved for a while: the controls and the pointer go.
+    @State private var isPointerIdle = false
+    /// Counts pointer movements, to restart the idle time.
+    @State private var pointerMoves = 0
+    @State private var pointerLocation = CGPoint.zero
 
-    private var isPanelVisible: Bool { !model.isPlaying || isPointerInside }
+    private static let idleDelay = Duration.seconds(2.5)
+
+    private var isPanelVisible: Bool { !model.isPlaying || (isPointerInside && !isPointerIdle) }
+
+    private struct IdleTimer: Equatable {
+        var moves: Int
+        var isFullScreen: Bool
+        var isPlaying: Bool
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -35,10 +53,13 @@ struct PlayerView: View {
                 // Between AVKit's own controls (which stay reachable at the top and bottom) a click on the picture
                 // toggles playback, a double click full screen, and the scroll wheel changes the volume.
                 VideoPointerSurface(onClick: handleClick, onScroll: { model.adjustVolume(by: Double($0) * PlayerShortcut.volumeStep) })
+                PictureSubtitleOverlay(pictures: pictures, time: model.currentTime)
+                    .frame(width: rect.width, height: rect.height)
+                    .allowsHitTesting(false)
                 SubtitleOverlay(text: activeText, style: overlay.style, videoHeight: rect.height)
                     .frame(width: rect.width, height: rect.height)
                     .allowsHitTesting(false)
-                if model.isPreparingPreview {
+                if model.isPreparingPreview || model.isSwitchingAudio {
                     ProgressView { Text(L("Video önizlemesi hazırlanıyor…")) }
                         .tint(.white)
                         .foregroundStyle(.white)
@@ -53,7 +74,28 @@ struct PlayerView: View {
                 .padding(10)
             }
             .animation(.easeInOut(duration: 0.25), value: isPanelVisible)
-            .onHover { isPointerInside = $0 }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    isPointerInside = true
+                    // Hover is also reported when the view changes under a resting pointer.
+                    guard location != pointerLocation else { return }
+                    pointerLocation = location
+                    isPointerIdle = false
+                    pointerMoves &+= 1
+                case .ended:
+                    isPointerInside = false
+                }
+            }
+            .task(id: IdleTimer(moves: pointerMoves, isFullScreen: isFullScreen, isPlaying: model.isPlaying)) {
+                isPointerIdle = false
+                guard isFullScreen, model.isPlaying else { return }
+                try? await Task.sleep(for: Self.idleDelay)
+                guard !Task.isCancelled else { return }
+                isPointerIdle = true
+                // Comes back by itself on the next movement, so it can't stay hidden.
+                NSCursor.setHiddenUntilMouseMoves(true)
+            }
         }
     }
 
@@ -100,6 +142,7 @@ struct PlayerView: View {
         HStack(spacing: 8) {
             displayPicker(captioned: captioned, compact: compact)
             Divider().frame(height: 16).overlay(.white.opacity(0.35))
+            if !trackMenu.isEmpty { tracksButton }
             LayoutButton(
                 symbol: hideSubtitlePanel || isFullScreen ? "captions.bubble" : "captions.bubble.fill",
                 isOn: !hideSubtitlePanel && !isFullScreen,
@@ -124,6 +167,34 @@ struct PlayerView: View {
         .padding(.vertical, 5)
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize()
+    }
+
+    private var tracksButton: some View {
+        Menu {
+            if !trackMenu.audio.isEmpty {
+                Section(L("Ses")) { trackEntries(trackMenu.audio) }
+            }
+            if !trackMenu.subtitles.isEmpty {
+                Section(L("Videodaki altyazılar")) { trackEntries(trackMenu.subtitles) }
+            }
+        } label: {
+            Image(systemName: "waveform.circle")
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help(L("Ses ve altyazı parçaları"))
+        .accessibilityLabel(L("Ses ve altyazı parçaları"))
+    }
+
+    private func trackEntries(_ items: [TrackItem]) -> some View {
+        ForEach(items) { item in
+            Toggle(item.label, isOn: Binding(get: { item.isActive }, set: { _ in chooseTrack(item.choice) }))
+                .disabled(!item.isEnabled)
+        }
     }
 
     private func displayPicker(captioned: Bool, compact: Bool) -> some View {
@@ -270,6 +341,54 @@ private struct NativePlayerView: NSViewRepresentable {
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
         if view.player !== player { view.player = player }
+    }
+}
+
+/// The image subtitles showing at `time`, scaled from their canvas to the shown video.
+private struct PictureSubtitleOverlay: View {
+    let pictures: [PlacedPicture]
+    let time: Double
+
+    private var showing: [(offset: Int, element: PlacedPicture)] {
+        Array(pictures.enumerated().filter { $0.element.picture.start <= time && time < $0.element.picture.end })
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ForEach(showing, id: \.offset) { entry in
+                let picture = entry.element.picture
+                let canvas = entry.element.canvas
+                if canvas.width > 0, canvas.height > 0, let image = PictureImages.image(at: picture.file) {
+                    let scaleX = geometry.size.width / canvas.width
+                    let scaleY = geometry.size.height / canvas.height
+                    Image(nsImage: image)
+                        .resizable()
+                        .frame(width: picture.width * scaleX, height: picture.height * scaleY)
+                        .position(
+                            x: (picture.x + picture.width / 2) * scaleX,
+                            y: (picture.y + picture.height / 2) * scaleY
+                        )
+                }
+            }
+        }
+    }
+}
+
+/// The decoded subtitle pictures, so that the ten position updates a second don't read the files again.
+@MainActor
+private enum PictureImages {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 32
+        return cache
+    }()
+
+    static func image(at path: String) -> NSImage? {
+        if let image = cache.object(forKey: path as NSString) { return image }
+        // The bytes are read at once: reading the track again clears its folder.
+        guard let data = try? Data(contentsOf: URL(filePath: path)), let image = NSImage(data: data) else { return nil }
+        cache.setObject(image, forKey: path as NSString)
+        return image
     }
 }
 

@@ -8,7 +8,8 @@ import Foundation
 enum FakeEngine {
     static func make(
         models: String = "", extractAudio: String = "", transcribe: String = "", translate: String = "",
-        render: String = "cat", translateInput: String = "cat > /dev/null", deleteModel: String = ""
+        render: String = "cat", translateInput: String = "cat > /dev/null", deleteModel: String = "",
+        tracks: String = "", extractSubtitles: String = ""
     ) throws -> EngineClient {
         let url = FileManager.default.temporaryDirectory.appending(path: "fake-engine-\(UUID().uuidString).sh")
         let script = """
@@ -29,6 +30,12 @@ enum FakeEngine {
         ;;
         render)
         \(render)
+        ;;
+        tracks)
+        \(tracks.isEmpty ? ":" : tracks)
+        ;;
+        extract-subtitles)
+        \(extractSubtitles.isEmpty ? ":" : extractSubtitles)
         ;;
         delete-model)
         \(deleteModel.isEmpty ? ":" : deleteModel)

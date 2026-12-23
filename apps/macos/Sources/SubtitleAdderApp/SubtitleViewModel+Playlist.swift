@@ -302,6 +302,9 @@ extension SubtitleViewModel {
         var settings = pipeline.settings
         settings.language = item.sourceLanguage
         settings.model = modelFitting(language: item.sourceLanguage, preferred: settings.model)
+        // Lines read from the video that nobody changed are no lines to the run: it transcribes.
+        stopEmbeddedRead(of: session)
+        session.dropEmbeddedLines()
         // A sidecar written since the session was made counts too.
         if session.sentences.isEmpty, let sidecar = SubtitleParser.findSidecar(for: item.videoURL) {
             applySubtitle(sidecar, to: session)
@@ -423,7 +426,7 @@ extension SubtitleViewModel {
     ) -> Task<Void, Never>? {
         if let existing = pipeline.extractions[item.id] { return existing }
         guard !Task.isCancelled, SubtitleParser.findSidecar(for: item.videoURL) == nil,
-              existingSession(for: item.videoURL)?.sentences.isEmpty ?? true
+              existingSession(for: item.videoURL)?.hasNoUserLines ?? true
         else { return nil }
         // Queued behind the newest one, so that two extractions never run at once.
         let previous = pipeline.lastExtraction
@@ -454,7 +457,8 @@ extension SubtitleViewModel {
             let folder = Self.playlistOutDirectory(for: item.videoURL)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             do {
-                for try await event in engine.extractAudio(video: item.videoURL, outDir: folder) {
+                let audioTrack = transcriptionAudioTrack(for: item.videoURL)
+                for try await event in engine.extractAudio(video: item.videoURL, outDir: folder, audioTrack: audioTrack) {
                     guard !Task.isCancelled else { break }
                     switch event {
                     case .stage(let stage, let fraction):
@@ -464,7 +468,7 @@ extension SubtitleViewModel {
                         )
                     case .result:
                         finished = true
-                    case .partial, .translation, .error:
+                    case .partial, .translation, .tracks, .subtitles, .pictures, .error:
                         break
                     }
                 }
@@ -669,7 +673,7 @@ extension SubtitleViewModel {
                         }
                     case .error(let message):
                         engineError = message
-                    case .result, .partial:
+                    case .result, .partial, .tracks, .subtitles, .pictures:
                         break
                     }
                 }
