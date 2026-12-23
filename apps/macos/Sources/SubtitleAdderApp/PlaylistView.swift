@@ -25,7 +25,7 @@ struct PlaylistView: View {
             }
         }
         .fileImporter(
-            isPresented: $pickingVideos, allowedContentTypes: [.movie, .audiovisualContent], allowsMultipleSelection: true
+            isPresented: $pickingVideos, allowedContentTypes: MediaFileTypes.pickerTypes, allowsMultipleSelection: true
         ) { result in
             guard case .success(let urls) = result, !urls.isEmpty else { return }
             vm.addToPlaylist(urls)

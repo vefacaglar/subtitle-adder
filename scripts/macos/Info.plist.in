@@ -21,7 +21,7 @@
     <string>Çeviriyi yerel ağdaki bir LLM sunucusuna yaptırmak için gerekir. / Needed to translate with an LLM server on your local network.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHumanReadableCopyright</key><string>MIT License</string>
-    <!-- Opening files: both lists are Viewer / Alternate, so the app shows up in "Open With" and as a choice under
+    <!-- Opening files: every entry is Viewer / Alternate, so the app shows up in "Open With" and as a choice under
          "Get Info > Open with" without taking over the system defaults of other apps. -->
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -47,6 +47,39 @@
                 <string>com.microsoft.windows-media-wmv</string>
                 <string>public.3gpp</string>
                 <string>com.adobe.flash.video</string>
+            </array>
+        </dict>
+        <!-- Video and audio by file name extension, for the containers no type above covers. Same list as
+             EngineKit/MediaFileTypes.swift (a test keeps them in step). -->
+        <dict>
+            <key>CFBundleTypeName</key><string>Video ve ses</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mp4</string><string>mov</string><string>m4v</string><string>mkv</string><string>avi</string>
+                <string>webm</string><string>wmv</string><string>mpg</string><string>mpeg</string>
+                <string>ts</string><string>mts</string><string>m2ts</string><string>3gp</string><string>flv</string>
+                <string>vob</string><string>m2v</string><string>m1v</string><string>mpe</string><string>mpv</string>
+                <string>mp2v</string><string>m2t</string><string>tp</string><string>trp</string><string>mod</string>
+                <string>tod</string><string>ogv</string><string>ogm</string><string>mk3d</string>
+                <string>asf</string><string>divx</string><string>xvid</string><string>rm</string>
+                <string>rmvb</string><string>f4v</string><string>mxf</string><string>dv</string><string>gxf</string>
+                <string>wtv</string><string>dvr-ms</string><string>3g2</string><string>3gp2</string>
+                <string>mj2</string><string>qt</string><string>mpg4</string><string>mp4v</string>
+                <string>nut</string><string>amv</string><string>y4m</string><string>ivf</string>
+                <string>h264</string><string>264</string><string>h265</string><string>265</string>
+                <string>hevc</string><string>nsv</string><string>bik</string><string>smk</string>
+                <string>roq</string><string>swf</string><string>mp3</string><string>wav</string><string>m4a</string>
+                <string>aac</string><string>flac</string><string>ogg</string><string>opus</string>
+                <string>wma</string><string>mka</string><string>ac3</string><string>eac3</string>
+                <string>dts</string><string>dtshd</string><string>thd</string><string>truehd</string>
+                <string>mlp</string><string>aif</string><string>aiff</string><string>aifc</string>
+                <string>ape</string><string>wv</string><string>tta</string><string>tak</string><string>w64</string>
+                <string>caf</string><string>au</string><string>snd</string><string>voc</string><string>dsf</string>
+                <string>dff</string><string>amr</string><string>awb</string><string>mp2</string><string>mp1</string>
+                <string>m4b</string><string>m4r</string><string>oga</string><string>spx</string><string>mpc</string>
+                <string>ra</string><string>weba</string><string>gsm</string><string>aa3</string><string>oma</string>
             </array>
         </dict>
         <dict>

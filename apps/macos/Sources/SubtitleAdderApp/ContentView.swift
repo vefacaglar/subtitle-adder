@@ -95,7 +95,7 @@ struct ContentView: View {
             if workspace != .editor { player.pause() }
         }
         .onChange(of: vm.sentences, initial: true) { _, list in player.setSentences(list) }
-        .fileImporter(isPresented: $pickingVideo, allowedContentTypes: [.movie, .audiovisualContent], onCompletion: videoPicked)
+        .fileImporter(isPresented: $pickingVideo, allowedContentTypes: MediaFileTypes.pickerTypes, onCompletion: videoPicked)
         // A second importer on the same view isn't presented reliably, so it hangs off a background.
         .background {
             Color.clear.fileImporter(isPresented: $pickingSubtitle, allowedContentTypes: Self.subtitleTypes, onCompletion: subtitlePicked)
