@@ -93,7 +93,7 @@ public sealed class ProviderKeyTests : IDisposable
 
     private static TranslationProviderProfile Get(TranslationProviderManager manager, Guid id) => manager.Providers.Single(p => p.Id == id);
 
-    private string[] SetAside(string stem) => Directory.GetFiles(_dir, $"{stem}.corrupt-*.json");
+    private string[] SetAside(string stem, string extension = "json") => Directory.GetFiles(_dir, $"{stem}.corrupt-*.{extension}");
 
     /// <summary>No file in the folder holds one of the keys in the clear, not even a temporary or a set-aside one.</summary>
     private void AssertNowhereInTheClear(params string[] keys)
@@ -214,6 +214,7 @@ public sealed class ProviderKeyTests : IDisposable
         switch (how)
         {
             case "locked": return new FileStream(_keysPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            case "locked data key": return new FileStream(_dataKeyPath, FileMode.Open, FileAccess.Read, FileShare.None);
             case "damaged": File.WriteAllText(_keysPath, RustKeys[..60]); break;
             case "newer": File.WriteAllText(_keysPath, RustKeys.Replace("\"version\":1", "\"version\":2")); break;
             case "no data key": File.Delete(_dataKeyPath); break;
@@ -327,6 +328,69 @@ public sealed class ProviderKeyTests : IDisposable
         Assert.Equal(old, File.ReadAllText(aside));
     }
 
+    /// <summary>Files restored to another Windows account, for example: nothing in them can ever be decrypted again.</summary>
+    [Theory]
+    [InlineData("damaged data key")]
+    [InlineData("data key of another account")]
+    public void AnEnteredKeyStartsANewStoreWhenTheDataKeyCannotBeDecrypted(string how)
+    {
+        WriteProviders();
+        WriteRustKeys();
+        MakeStoreUnreadable(how);
+        var oldDataKey = File.ReadAllBytes(_dataKeyPath);
+        var before = Snapshot();
+        var manager = Open();
+        var cloud = Get(manager, Cloud);
+
+        // Nothing changes until the user types a key.
+        manager.UpdateProviderModel(Cloud, "other");
+        manager.UpdateProviderModel(Cloud, cloud.Model);
+        Assert.Equal(before, Snapshot());
+        Assert.Equal(ApiKeyStatus.Unreadable, Get(manager, Cloud).KeyStatus);
+
+        manager.UpdateProvider(Cloud, cloud.Name, cloud.BaseUrl, TypedKey, cloud.Model, asyncTranslation: true);
+        var added = manager.AddProvider("groq", apiKey: "gsk-new-key-1");
+
+        Assert.Equal(ApiKeyStatus.Stored, Get(manager, Cloud).KeyStatus);
+        Assert.Equal(ApiKeyStatus.Stored, added.KeyStatus);
+        var reopened = Open();
+        Assert.Equal(TypedKey, Get(reopened, Cloud).ApiKey);
+        Assert.Equal("gsk-new-key-1", Get(reopened, added.Id).ApiKey);
+        // Both old files are kept, once.
+        Assert.Equal(RustKeys, File.ReadAllText(Assert.Single(SetAside("translation-provider-keys"))));
+        Assert.Equal(oldDataKey, File.ReadAllBytes(Assert.Single(SetAside("translation-provider-keys", "dpapi"))));
+        AssertNowhereInTheClear(TypedKey, "gsk-new-key-1");
+    }
+
+    [Theory]
+    [InlineData("locked")]
+    [InlineData("locked data key")]
+    [InlineData("newer")]
+    public void AnEnteredKeyDoesNotReplaceAStoreThatIsOnlyLockedOrNewer(string how)
+    {
+        WriteProviders();
+        WriteRustKeys();
+        var dataKey = File.ReadAllBytes(_dataKeyPath);
+        TranslationProviderManager manager;
+        using (MakeStoreUnreadable(how))
+        {
+            manager = Open();
+            var cloud = Get(manager, Cloud);
+            manager.UpdateProvider(Cloud, cloud.Name, cloud.BaseUrl, TypedKey, cloud.Model, asyncTranslation: true);
+            Assert.Equal(ApiKeyStatus.NotSaved, Get(manager, Cloud).KeyStatus);
+            Assert.Equal(TypedKey, ExternalLlmState.Shared.ActiveApiKey);
+        }
+        Assert.Empty(SetAside("translation-provider-keys"));
+        Assert.Empty(SetAside("translation-provider-keys", "dpapi"));
+        Assert.Equal(dataKey, File.ReadAllBytes(_dataKeyPath));
+        if (how == "newer") return;
+
+        // Once the lock is gone the next save stores the key, and the other one is still there.
+        manager.UpdateProviderModel(Cloud, "other");
+        Assert.Equal(TypedKey, Get(Open(), Cloud).ApiKey);
+        Assert.Equal(LanKey, Get(Open(), Lan).ApiKey);
+    }
+
     [Fact]
     public void AnEnteredKeyReplacesOneThatCannotBeDecryptedAndKeepsACopy()
     {
@@ -352,11 +416,13 @@ public sealed class ProviderKeyTests : IDisposable
     {
         WriteProviders();
         WriteRustKeys();
-        var dataKey = File.ReadAllBytes(_dataKeyPath);
-        MakeStoreUnreadable("damaged data key");
-        var manager = Open();
-
-        var added = manager.AddProvider("openai", apiKey: TypedKey);
+        TranslationProviderManager manager;
+        TranslationProviderProfile added;
+        using (MakeStoreUnreadable("locked data key"))
+        {
+            manager = Open();
+            added = manager.AddProvider("openai", apiKey: TypedKey);
+        }
 
         Assert.Equal(TypedKey, ExternalLlmState.Shared.ActiveApiKey);
         Assert.Equal(ApiKeyStatus.NotSaved, added.KeyStatus);
@@ -365,7 +431,6 @@ public sealed class ProviderKeyTests : IDisposable
         Assert.Equal(RustKeys, File.ReadAllText(_keysPath));
 
         // Tried again with the next save.
-        File.WriteAllBytes(_dataKeyPath, dataKey);
         manager.UpdateProviderModel(added.Id, "gpt-4.1-mini");
         Assert.Equal(ApiKeyStatus.Stored, Get(manager, added.Id).KeyStatus);
         Assert.Equal(TypedKey, Get(Open(), added.Id).ApiKey);

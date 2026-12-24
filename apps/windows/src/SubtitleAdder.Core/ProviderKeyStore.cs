@@ -42,6 +42,19 @@ internal sealed class ProviderKeyStore
         Loaded,
     }
 
+    private enum DataKeyState
+    {
+        Missing,
+
+        /// <summary>The file cannot be read now (locked, no access).</summary>
+        Unreadable,
+
+        /// <summary>It was read, but this Windows account cannot decrypt it: damaged, or made by another account.</summary>
+        Undecryptable,
+
+        Loaded,
+    }
+
     private readonly string _path;
     private readonly string _dataKeyPath;
     private readonly string _mutexName;
@@ -69,35 +82,51 @@ internal sealed class ProviderKeyStore
         }
         var entry = EntryName(provider);
         if (!entries.TryGetValue(entry, out var value)) return true;
-        if (!TryLoadDataKey(out var dataKey) || dataKey is null || Open(dataKey, entry, value) is not { } opened) return false;
+        if (ReadDataKey(out var dataKey) is not DataKeyState.Loaded || Open(dataKey, entry, value) is not { } opened) return false;
         key = opened;
         return true;
     }
 
     /// <summary>Encrypts and stores <paramref name="key"/>; <c>true</c> only after it was read back from the disk.</summary>
     /// <param name="replaceUnreadable">
-    /// Start over when what is stored is damaged or cannot be decrypted (a copy is set aside first). For a key the user just
-    /// entered; without it such a store is left as it is and the result is <c>false</c>.
+    /// Start over when what is stored is damaged or cannot be decrypted (a copy of each replaced file is set aside first). For
+    /// a key the user just entered; without it such a store is left as it is and the result is <c>false</c>. A store that is
+    /// only locked is never replaced.
     /// </param>
     public bool Set(Guid provider, string key, bool replaceUnreadable) => Locked(() =>
     {
         var state = ReadSidecar(out var entries);
-        if (state is SidecarState.Unreadable or SidecarState.Newer || !TryLoadDataKey(out var dataKey)) return false;
+        if (state is SidecarState.Unreadable or SidecarState.Newer) return false;
+        var dataKeyState = ReadDataKey(out var dataKey);
+        if (dataKeyState is DataKeyState.Unreadable) return false;
 
         var entry = EntryName(provider);
-        var damaged = state is SidecarState.Damaged || (dataKey is null && entries.Count > 0);
-        if (dataKey is not null && entries.TryGetValue(entry, out var old))
+        var startOver = dataKeyState is not DataKeyState.Loaded;
+        var damaged = state is SidecarState.Damaged || dataKeyState is DataKeyState.Undecryptable || (startOver && entries.Count > 0);
+        if (!startOver && entries.TryGetValue(entry, out var old))
         {
             var current = Open(dataKey, entry, old);
             if (current == key) return true;
             damaged |= current is null;
         }
-        if (damaged && !(replaceUnreadable && ProviderFiles.SetAside(_path))) return false;
-        if (dataKey is null)
+        if (damaged && !replaceUnreadable) return false;
+        byte[]? newDataKey = null;
+        if (startOver)
         {
+            if (NewProtectedDataKey() is not { } created) return false;
+            // DPAPI works at this moment. If it accepts the old data key now, the failure was a passing one.
+            if (ReadDataKey(out _) != dataKeyState) return false;
+            newDataKey = created;
+        }
+        if (damaged && !ProviderFiles.SetAside(_path)) return false;
+        if (newDataKey is not null)
+        {
+            var replace = dataKeyState is DataKeyState.Undecryptable;
+            if (replace && !ProviderFiles.SetAside(_dataKeyPath)) return false;
             entries.Clear();
-            if (CreateDataKey() is not { } created) return false;
-            dataKey = created;
+            // Read back from the disk, so that another instance that was faster wins.
+            ProviderFiles.Write(_dataKeyPath, newDataKey, overwrite: replace);
+            if (ReadDataKey(out dataKey) is not DataKeyState.Loaded) return false;
         }
 
         entries[entry] = JsonSerializer.SerializeToElement(Seal(dataKey, entry, key));
@@ -193,30 +222,28 @@ internal sealed class ProviderKeyStore
         return ProviderFiles.Write(_path, buffer.ToArray());
     }
 
-    /// <summary><c>true</c> with the data key, or with <c>null</c> when there is none yet; <c>false</c> when it cannot be used.</summary>
-    private bool TryLoadDataKey(out byte[]? dataKey)
+    /// <param name="dataKey">Empty unless the result is <see cref="DataKeyState.Loaded"/>.</param>
+    private DataKeyState ReadDataKey(out byte[] dataKey)
     {
-        dataKey = null;
+        dataKey = [];
         switch (ProviderFiles.Read(_dataKeyPath, out var blob))
         {
-            case ProviderFileState.Missing: return true;
-            case ProviderFileState.Unreadable: return false;
+            case ProviderFileState.Missing: return DataKeyState.Missing;
+            case ProviderFileState.Unreadable: return DataKeyState.Unreadable;
         }
-        if (!OperatingSystem.IsWindows() || WindowsDataProtection.Unprotect(blob, DataKeyEntropy) is not { Length: DataKeyLength } key)
-            return false;
+        if (!OperatingSystem.IsWindows()) return DataKeyState.Unreadable;
+        if (WindowsDataProtection.Unprotect(blob, DataKeyEntropy) is not { Length: DataKeyLength } key) return DataKeyState.Undecryptable;
         dataKey = key;
-        return true;
+        return DataKeyState.Loaded;
     }
 
-    /// <summary>A new data key, read back from the disk (so another instance that was faster wins); <c>null</c> on failure.</summary>
-    private byte[]? CreateDataKey()
-    {
-        var fresh = RandomNumberGenerator.GetBytes(DataKeyLength);
-        if (!OperatingSystem.IsWindows() || WindowsDataProtection.Protect(fresh, DataKeyEntropy, DataKeyDescription) is not { } blob)
-            return null;
-        ProviderFiles.Write(_dataKeyPath, blob, overwrite: false);
-        return TryLoadDataKey(out var stored) ? stored : null;
-    }
+    /// <summary>A new data key as it goes to the disk; <c>null</c> unless DPAPI can also decrypt it again.</summary>
+    private static byte[]? NewProtectedDataKey() =>
+        OperatingSystem.IsWindows() &&
+        WindowsDataProtection.Protect(RandomNumberGenerator.GetBytes(DataKeyLength), DataKeyEntropy, DataKeyDescription) is { } blob &&
+        WindowsDataProtection.Unprotect(blob, DataKeyEntropy) is { Length: DataKeyLength }
+            ? blob
+            : null;
 
     private static string Seal(byte[] dataKey, string entry, string key)
     {
