@@ -31,6 +31,8 @@ public sealed class TranslationProvidersControl : StackPanel
     private readonly TextBox _urlBox;
     private readonly TextBlock _apiKeyLabel;
     private readonly PasswordBox _apiKeyBox;
+    private readonly TextBlock _keyNote;
+    private readonly Button _removeKeyButton;
     private readonly TextBlock _modelLabel;
     private readonly ComboBox _modelBox;
     private readonly TextBlock _asyncTitle;
@@ -41,6 +43,7 @@ public sealed class TranslationProvidersControl : StackPanel
     private readonly Button _cancelEditButton;
 
     private Guid? _editingProviderId;
+    private bool _removeStoredKey;
     private bool _syncing;
 
     public TranslationProvidersControl()
@@ -120,6 +123,7 @@ public sealed class TranslationProvidersControl : StackPanel
             HorizontalAlignment = HorizontalAlignment.Stretch,
             PlaceholderText = "https://opencode.ai/inference/go/openai/v1",
         };
+        _urlBox.TextChanged += (_, _) => UpdateKeyHints();
         urlPanel.Children.Add(_urlLabel);
         urlPanel.Children.Add(_urlBox);
         Grid.SetColumn(urlPanel, 0);
@@ -128,8 +132,19 @@ public sealed class TranslationProvidersControl : StackPanel
         var keyPanel = new StackPanel { Spacing = 4 };
         _apiKeyLabel = new TextBlock { FontSize = 12, Opacity = 0.8 };
         _apiKeyBox = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _apiKeyBox.PasswordChanged += (_, _) => UpdateKeyHints();
+        _keyNote = new TextBlock { FontSize = 11, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetLiveSetting(_keyNote, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _removeKeyButton = new Button { FontSize = 12 };
+        _removeKeyButton.Click += (_, _) =>
+        {
+            _removeStoredKey = true;
+            UpdateKeyHints();
+        };
         keyPanel.Children.Add(_apiKeyLabel);
         keyPanel.Children.Add(_apiKeyBox);
+        keyPanel.Children.Add(_keyNote);
+        keyPanel.Children.Add(_removeKeyButton);
         Grid.SetColumn(keyPanel, 1);
         urlKeyGrid.Children.Add(keyPanel);
 
@@ -238,6 +253,7 @@ public sealed class TranslationProvidersControl : StackPanel
     {
         _manager.ApplyToViewModel(_viewModel);
         RebuildProvidersList();
+        UpdateKeyHints();
     }
 
     private void OnLocalizationChanged(object? sender, PropertyChangedEventArgs e)
@@ -257,7 +273,8 @@ public sealed class TranslationProvidersControl : StackPanel
         _nameBox.PlaceholderText = L("Örn. OpenCode Go");
         _urlLabel.Text = L("Sunucu adresi (Base URL)");
         _apiKeyLabel.Text = L("API anahtarı");
-        _apiKeyBox.PlaceholderText = L("sk-... (Yerel ağ için boş bırakılabilir)");
+        _removeKeyButton.Content = L("Kayıtlı anahtarı sil");
+        UpdateKeyHints();
         _modelLabel.Text = L("Model");
         _modelBox.PlaceholderText = L("Model seçin veya yazın (örn. glm-5, gpt-4o-mini)");
         _asyncTitle.Text = L("Asenkron çeviri");
@@ -267,6 +284,19 @@ public sealed class TranslationProvidersControl : StackPanel
             : L("Güncelle");
         _testDraftButton.Content = L("Bağlantıyı test et");
         _cancelEditButton.Content = L("Vazgeç");
+    }
+
+    private ProviderKeyDraft KeyDraft() => new(
+        _manager.Providers.FirstOrDefault(p => p.Id == _editingProviderId), _apiKeyBox.Password, _urlBox.Text, _removeStoredKey);
+
+    /// <summary>Says what saving does with the stored key, which is never put into the key field.</summary>
+    private void UpdateKeyHints()
+    {
+        var draft = KeyDraft();
+        _apiKeyBox.PlaceholderText = draft.Placeholder;
+        _keyNote.Text = draft.Note ?? "";
+        _keyNote.Visibility = draft.Note is null ? Visibility.Collapsed : Visibility.Visible;
+        _removeKeyButton.Visibility = draft.CanRemoveStoredKey ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void PopulatePresets()
@@ -551,9 +581,10 @@ public sealed class TranslationProvidersControl : StackPanel
         try
         {
             var presetIdx = 0;
+            var presetId = TranslationProviderManager.GetPreset(profile.PresetId).Id;
             for (var i = 0; i < TranslationProviderManager.Presets.Count; i++)
             {
-                if (string.Equals(TranslationProviderManager.Presets[i].Id, profile.PresetId, StringComparison.OrdinalIgnoreCase))
+                if (TranslationProviderManager.Presets[i].Id == presetId)
                 {
                     presetIdx = i;
                     break;
@@ -562,7 +593,8 @@ public sealed class TranslationProvidersControl : StackPanel
             _presetBox.SelectedIndex = presetIdx;
             _nameBox.Text = profile.Name;
             _urlBox.Text = profile.BaseUrl;
-            _apiKeyBox.Password = profile.ApiKey;
+            _apiKeyBox.Password = "";
+            _removeStoredKey = false;
             _modelBox.Items.Clear();
             foreach (var m in profile.AvailableModels)
             {
@@ -584,6 +616,7 @@ public sealed class TranslationProvidersControl : StackPanel
     {
         _editingProviderId = null;
         _apiKeyBox.Password = "";
+        _removeStoredKey = false;
         _asyncSwitch.IsOn = true;
         _cancelEditButton.Visibility = Visibility.Collapsed;
         ApplySelectedPresetDefaults();
@@ -597,7 +630,7 @@ public sealed class TranslationProvidersControl : StackPanel
         var preset = SelectedPreset();
         var name = _nameBox.Text.Trim();
         var url = _urlBox.Text.Trim();
-        var apiKey = _apiKeyBox.Password.Trim();
+        var apiKey = KeyDraft().KeyToSave;
         var model = (_modelBox.SelectedItem as string ?? _modelBox.Text ?? "").Trim();
         var asyncTrans = _asyncSwitch.IsOn;
 
@@ -609,7 +642,7 @@ public sealed class TranslationProvidersControl : StackPanel
 
         if (_editingProviderId is { } editId)
         {
-            _manager.UpdateProvider(editId, name, url, apiKey, model, asyncTrans);
+            _manager.UpdateProvider(editId, name, url, apiKey, model, asyncTrans, preset.Id);
             _manager.SetActiveProvider(editId);
             _manager.ApplyToViewModel(_viewModel);
             ResetEditForm();
@@ -635,7 +668,7 @@ public sealed class TranslationProvidersControl : StackPanel
     {
         var preset = SelectedPreset();
         var url = _urlBox.Text.Trim();
-        var apiKey = _apiKeyBox.Password.Trim();
+        var apiKey = KeyDraft().KeyToTest;
         var currentModel = (_modelBox.SelectedItem as string ?? _modelBox.Text ?? "").Trim();
 
         _testDraftButton.IsEnabled = false;

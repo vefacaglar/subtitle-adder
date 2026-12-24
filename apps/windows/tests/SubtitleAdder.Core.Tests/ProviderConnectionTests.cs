@@ -125,9 +125,12 @@ public sealed class ProviderConnectionTests : IDisposable
         Assert.True(success, message);
         Assert.DoesNotContain("Authorization", Assert.Single(server.Requests), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(["gemma4:e4b"], vm.ExternalLlmModels);
-        // What was found concerns the LAN provider, not the active one.
+        // What was found concerns neither the active provider nor the LAN provider with another address.
+        TranslationProviderManager.Shared.SyncFromLegacyLanSettings(vm);
         var providers = TranslationProviderManager.Shared.Providers;
-        Assert.Equal(["gemma4:e4b"], providers.Single(p => p.Id == lan.Id).DiscoveredModels);
+        Assert.Empty(providers.Single(p => p.Id == lan.Id).DiscoveredModels);
+        Assert.Equal(("http://192.168.1.50:11434", "lan-key-of-another-address"),
+            (providers.Single(p => p.Id == lan.Id).BaseUrl, providers.Single(p => p.Id == lan.Id).ApiKey));
         Assert.Empty(providers.Single(p => p.Id == cloud.Id).DiscoveredModels);
         Assert.Equal("cloud-model", providers.Single(p => p.Id == cloud.Id).Model);
     }
@@ -136,7 +139,7 @@ public sealed class ProviderConnectionTests : IDisposable
     public async Task TheLanTestSendsTheKeySavedForThatServer()
     {
         using var server = new LoopbackServer("127.0.0.1", _ => LoopbackServer.Ok("""{"models":[{"name":"gemma4:e4b"}]}"""));
-        TranslationProviderManager.Shared.AddProvider("lan", baseUrl: $"{server.Url}/v1", apiKey: "lan-key-1234", setActive: false);
+        var lan = TranslationProviderManager.Shared.AddProvider("lan", baseUrl: $"{server.Url}/v1", apiKey: "lan-key-1234", setActive: false);
         var (vm, _, _) = Make.ViewModel();
         using var lifetime = vm;
         vm.ExternalLlmUrl = server.Url;
@@ -144,6 +147,11 @@ public sealed class ProviderConnectionTests : IDisposable
         Assert.True((await vm.TestExternalLlmConnectionAsync()).Success);
 
         Assert.Contains("Authorization: Bearer lan-key-1234", Assert.Single(server.Requests));
+        // As the settings do after every test: the provider with this address gets the models.
+        TranslationProviderManager.Shared.SyncFromLegacyLanSettings(vm);
+        var provider = TranslationProviderManager.Shared.Providers.Single(p => p.Id == lan.Id);
+        Assert.Equal(["gemma4:e4b"], provider.DiscoveredModels);
+        Assert.Equal(($"{server.Url}/v1", "lan-key-1234"), (provider.BaseUrl, provider.ApiKey));
     }
 
     [Fact]

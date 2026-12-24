@@ -37,6 +37,12 @@ public enum ApiKeyStatus
 
     /// <summary>A plain-text key of an earlier version that could not be encrypted yet: in use, and still in the file.</summary>
     PlaintextOnDisk,
+
+    /// <summary>
+    /// The stored key was saved for another server (<see cref="TranslationProviderProfile.KeyBaseUrl"/>) and could not be
+    /// removed when the address changed: it is kept but not used.
+    /// </summary>
+    Withheld,
 }
 
 /// <summary>
@@ -53,6 +59,14 @@ public sealed record TranslationProviderProfile
     public bool AsyncTranslation { get; init; } = true;
     public IReadOnlyList<string> DiscoveredModels { get; init; } = [];
 
+    /// <summary>
+    /// The address the stored key was saved for, while that is another server than <see cref="BaseUrl"/>: the key is not used.
+    /// Not in the file otherwise. The macOS app reads and writes the same field. <see cref="ApiKey"/> is always a key for
+    /// <see cref="BaseUrl"/>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? KeyBaseUrl { get; init; }
+
     [JsonIgnore]
     public ApiKeyStatus KeyStatus { get; init; }
 
@@ -64,21 +78,28 @@ public sealed record TranslationProviderProfile
     {
         get
         {
-            var trimmed = ApiKey.Trim();
-            var masked = trimmed.Length switch
-            {
-                0 => L("Anahtar yok"),
-                <= 4 => "••••",
-                <= 8 => $"••••{trimmed[^4..]}",
-                _ => $"{trimmed[..3]}••••{trimmed[^4..]}",
-            };
+            var masked = Mask(ApiKey) ?? L("Anahtar yok");
             return KeyStatus switch
             {
                 ApiKeyStatus.Unreadable => L("Anahtar okunamadı"),
+                ApiKeyStatus.Withheld => ProviderKeyDraft.AddressChangedNote,
                 ApiKeyStatus.NotSaved => $"{masked} · {L("API anahtarı kaydedilemedi. Yeniden girip tekrar dene.")}",
                 _ => masked,
             };
         }
+    }
+
+    /// <summary>The few characters of a key that lists show; <c>null</c> for an empty one.</summary>
+    internal static string? Mask(string key)
+    {
+        var trimmed = key.Trim();
+        return trimmed.Length switch
+        {
+            0 => null,
+            <= 4 => "••••",
+            <= 8 => $"••••{trimmed[^4..]}",
+            _ => $"{trimmed[..3]}••••{trimmed[^4..]}",
+        };
     }
 
     /// <summary>Keeps the key out of <see cref="object.ToString"/>, and so out of logs and crash reports.</summary>
@@ -209,6 +230,9 @@ public sealed partial class TranslationProviderManager : ObservableObject
     private FileProblem _fileProblem;
     private bool _isTesting;
 
+    /// <summary>The provider the LAN section of the settings added in this session and that was not edited elsewhere since.</summary>
+    private Guid? _lanSectionProviderId;
+
     public TranslationProviderManager(string? filePath = null, HttpMessageHandler? httpHandler = null, StateSyncBroker? broker = null)
     {
         FilePath = Path.GetFullPath(filePath ?? DefaultFilePath);
@@ -287,6 +311,8 @@ public sealed partial class TranslationProviderManager : ObservableObject
             Name = resolvedName,
             PresetId = preset.Id,
             BaseUrl = resolvedUrl,
+            ApiKey = resolvedKey,
+            KeyStatus = resolvedKey.Length > 0 ? ApiKeyStatus.NotSaved : ApiKeyStatus.Stored,
             Model = resolvedModel,
             AsyncTranslation = asyncTranslation,
             DiscoveredModels = [],
@@ -294,13 +320,13 @@ public sealed partial class TranslationProviderManager : ObservableObject
 
         lock (_lock)
         {
-            if (resolvedKey.Length > 0) profile = StoreEnteredKey(profile, resolvedKey);
             _providers.Add(profile);
             if (setActive)
             {
                 _activeProviderId = profile.Id;
             }
             SaveToDiskLocked();
+            profile = _providers.First(p => p.Id == profile.Id);
         }
 
         SyncToEngineState();
@@ -309,16 +335,22 @@ public sealed partial class TranslationProviderManager : ObservableObject
     }
 
     /// <summary>
-    /// An empty <paramref name="apiKey"/> deletes the stored key, unless that key could not be read: the form was empty for
-    /// that reason only, and the key is kept.
+    /// Replaces the settings of a provider. A stored key never follows it to another server (<see cref="KeyMayFollow"/>):
+    /// without a new key it is removed, or, when it cannot be read right now, kept but not used.
     /// </summary>
+    /// <param name="apiKey">
+    /// The key the user typed for this address; <c>null</c> when nothing was typed. An empty one deletes the stored key,
+    /// unless that could not be read.
+    /// </param>
+    /// <param name="presetId"><c>null</c> keeps the provider type.</param>
     public void UpdateProvider(
         Guid id,
         string name,
         string baseUrl,
-        string apiKey,
+        string? apiKey,
         string model,
-        bool asyncTranslation)
+        bool asyncTranslation,
+        string? presetId = null)
     {
         var updated = false;
         lock (_lock)
@@ -326,17 +358,19 @@ public sealed partial class TranslationProviderManager : ObservableObject
             var index = _providers.FindIndex(p => p.Id == id);
             if (index < 0) return;
             var existing = _providers[index];
-            var preset = GetPreset(existing.PresetId);
-            var next = existing with
+            var preset = GetPreset(presetId ?? existing.PresetId);
+            var next = MoveTo(existing, (baseUrl ?? "").Trim()) with
             {
                 Name = !string.IsNullOrWhiteSpace(name) ? name.Trim() : preset.Name,
-                BaseUrl = (baseUrl ?? "").Trim(),
+                PresetId = presetId is null ? existing.PresetId : preset.Id,
                 Model = (model ?? "").Trim(),
                 AsyncTranslation = asyncTranslation,
             };
-            var enteredKey = (apiKey ?? "").Trim();
-            _providers[index] = enteredKey == existing.ApiKey ? next : StoreEnteredKey(next, enteredKey);
-            SaveToDiskLocked();
+            if (apiKey?.Trim() is { } entered && entered != next.ApiKey)
+                next = next with { ApiKey = entered, KeyStatus = ApiKeyStatus.NotSaved };
+            _providers[index] = next;
+            if (_lanSectionProviderId == id) _lanSectionProviderId = null;
+            if (SaveToDiskLocked()) RemoveWithheldKeyLocked(id);
             updated = true;
         }
 
@@ -472,11 +506,12 @@ public sealed partial class TranslationProviderManager : ObservableObject
     }
 
     /// <summary>
-    /// Models found by the LAN server test of the settings; they concern the LAN provider only, whichever one is active.
+    /// Models found by the LAN server test of the settings. Only an active LAN provider is known to have the tested address;
+    /// any other one gets them from <see cref="SyncFromLegacyLanSettings"/>, which compares the addresses.
     /// </summary>
     internal void UpdateLanDiscoveredModels(IReadOnlyList<string> discoveredModels, string? selectedModel)
     {
-        if (Providers.FirstOrDefault(IsLan) is { } lan) UpdateProviderDiscoveredModels(lan.Id, discoveredModels, selectedModel);
+        if (ActiveProvider is { } active && IsLanServer(active)) UpdateProviderDiscoveredModels(active.Id, discoveredModels, selectedModel);
     }
 
     /// <summary>
@@ -484,11 +519,71 @@ public sealed partial class TranslationProviderManager : ObservableObject
     /// provider has the same address. Never the key of another provider.
     /// </summary>
     internal string LanServerKey(string baseUrl) =>
-        Providers.FirstOrDefault(p => IsLan(p) && string.Equals(
-            SubtitleViewModel.NormalizeExternalBaseUrl(p.BaseUrl), baseUrl, StringComparison.OrdinalIgnoreCase))?.ApiKey ?? "";
+        Providers.FirstOrDefault(p => IsLanServer(p) && HasAddress(p, baseUrl))?.ApiKey ?? "";
 
-    private static bool IsLan(TranslationProviderProfile provider) =>
-        string.Equals(provider.PresetId, "lan", StringComparison.OrdinalIgnoreCase);
+    /// <summary>A provider the LAN section of the settings may stand for.</summary>
+    private static bool IsLanServer(TranslationProviderProfile provider) =>
+        string.Equals(provider.PresetId, "lan", StringComparison.OrdinalIgnoreCase) && !IsCloudProviderUrl(provider.BaseUrl);
+
+    private static bool HasAddress(TranslationProviderProfile provider, string url) =>
+        SubtitleViewModel.NormalizeExternalBaseUrl(provider.BaseUrl) is { } address &&
+        string.Equals(address, SubtitleViewModel.NormalizeExternalBaseUrl(url), StringComparison.OrdinalIgnoreCase);
+
+    // MARK: - A key stays with its server
+
+    /// <summary>
+    /// Whether a key saved for the address <paramref name="saved"/> may be sent to <paramref name="address"/>: the same host,
+    /// and not moved from https to plain http. A change of port, path or model keeps it. The rule of the macOS app
+    /// (<c>ExternalLLMServer.keyMayFollow</c>).
+    /// </summary>
+    public static bool KeyMayFollow(string saved, string address)
+    {
+        if (ParseServer(saved) is not { } old || ParseServer(address) is not { } next)
+            return string.Equals((saved ?? "").Trim(), (address ?? "").Trim(), StringComparison.Ordinal);
+        return string.Equals(old.IdnHost, next.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+               !(old.Scheme == Uri.UriSchemeHttps && next.Scheme == Uri.UriSchemeHttp);
+    }
+
+    /// <summary>The address as it is connected to (one without a scheme gets <c>http://</c>); <c>null</c> when it names no host.</summary>
+    internal static Uri? ParseServer(string address) =>
+        SubtitleViewModel.NormalizeExternalBaseUrl(address) is { } url &&
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0
+            ? uri
+            : null;
+
+    /// <summary>
+    /// <paramref name="provider"/> at another address, without a new key. Its key goes along only if it may; otherwise
+    /// <see cref="TranslationProviderProfile.KeyBaseUrl"/> says where a stored one belongs.
+    /// </summary>
+    private TranslationProviderProfile MoveTo(TranslationProviderProfile provider, string baseUrl)
+    {
+        var moved = provider with { BaseUrl = baseUrl };
+        if (provider.KeyStatus != ApiKeyStatus.Withheld && KeyMayFollow(provider.BaseUrl, baseUrl)) return moved;
+        // The next save takes a plain-text key out of the file, so it goes to the encrypted store first.
+        if (provider.KeyStatus == ApiKeyStatus.PlaintextOnDisk) EncryptPlaintextKey(provider);
+        if (provider is { KeyStatus: ApiKeyStatus.Stored, ApiKey.Length: 0 }) return moved;
+        return ReadKey(moved with { KeyBaseUrl = StoredKeyBinding(provider, baseUrl) });
+    }
+
+    /// <summary>The address the stored key of <paramref name="saved"/> stays bound to at <paramref name="baseUrl"/>; <c>null</c> when it may be used there.</summary>
+    private static string? StoredKeyBinding(TranslationProviderProfile saved, string baseUrl)
+    {
+        var savedFor = saved.KeyBaseUrl ?? saved.BaseUrl;
+        return KeyMayFollow(savedFor, baseUrl) ? null : savedFor;
+    }
+
+    /// <summary>
+    /// Deletes the key of a provider that moved to another server. One that cannot be read right now is not deleted blindly:
+    /// it stays, and stays unused. Only call it once the file says which server the key belongs to.
+    /// </summary>
+    private void RemoveWithheldKeyLocked(Guid id)
+    {
+        var index = _providers.FindIndex(p => p.Id == id);
+        if (index < 0 || _providers[index].KeyStatus != ApiKeyStatus.Withheld) return;
+        if (!_keys.TryRead(id, out _) || !_keys.Remove(id)) return;
+        _providers[index] = _providers[index] with { KeyBaseUrl = null, KeyStatus = ApiKeyStatus.Stored };
+        SaveToDiskLocked();
+    }
 
     /// <summary>
     /// Returns true if <paramref name="url"/> belongs to a remote cloud provider endpoint (OpenCode Go, OpenRouter,
@@ -516,80 +611,27 @@ public sealed partial class TranslationProviderManager : ObservableObject
     }
 
     /// <summary>
-    /// Migrates or synchronizes existing LAN/Ollama settings from <paramref name="viewModel"/> into saved providers on startup
-    /// so upgrading users never lose their active Ollama configuration or models.
+    /// Takes the LAN/Ollama settings of <paramref name="viewModel"/> into the saved providers on startup, so that upgrading
+    /// users never lose their configuration, and shows the active provider in the view model. The providers list is the
+    /// newer one of the two: what it already holds is never changed.
     /// </summary>
     public void EnsureMigratedFromViewModel(SubtitleViewModel? viewModel)
     {
         if (viewModel is null) return;
 
         var vmUrl = (viewModel.ExternalLlmUrl ?? "").Trim();
-        var vmModel = (viewModel.ExternalLlmModel ?? "").Trim();
-        var vmAsync = viewModel.ExternalLlmAsync;
-        var vmEnabled = viewModel.ExternalLlmEnabled;
-
-        if (!string.IsNullOrWhiteSpace(vmUrl) && !IsCloudProviderUrl(vmUrl))
+        if (vmUrl.Length > 0 && !IsCloudProviderUrl(vmUrl))
         {
-            TranslationProviderProfile? lanProfile = null;
             var changed = false;
             lock (_lock)
             {
-                lanProfile = _providers.FirstOrDefault(p =>
-                    string.Equals(p.PresetId, "lan", StringComparison.OrdinalIgnoreCase));
-
-                if (lanProfile is null && (_providers.Count == 0 || vmEnabled))
+                var activate = viewModel.ExternalLlmEnabled && _activeProviderId is null;
+                if (activate || (_providers.Count == 0 && !File.Exists(FilePath)))
                 {
-                    var preset = GetPreset("lan");
-                    lanProfile = new TranslationProviderProfile
-                    {
-                        Id = Guid.NewGuid(),
-                        Name = preset.Name,
-                        PresetId = "lan",
-                        BaseUrl = vmUrl,
-                        ApiKey = "",
-                        Model = vmModel,
-                        AsyncTranslation = vmAsync,
-                        DiscoveredModels = viewModel.ExternalLlmModels.Count > 0 ? [.. viewModel.ExternalLlmModels] : [],
-                    };
-                    _providers.Add(lanProfile);
-                    if (vmEnabled && _activeProviderId is null)
-                    {
-                        _activeProviderId = lanProfile.Id;
-                    }
+                    var lan = _providers.FirstOrDefault(p => IsLanServer(p) && HasAddress(p, vmUrl)) ?? AddLanServerLocked(viewModel, vmUrl);
+                    if (activate) _activeProviderId = lan.Id;
                     SaveToDiskLocked();
                     changed = true;
-                }
-                else if (lanProfile is not null)
-                {
-                    var idx = _providers.FindIndex(p => p.Id == lanProfile.Id);
-                    if (idx >= 0)
-                    {
-                        var updatedModel = !string.IsNullOrWhiteSpace(vmModel) ? vmModel : lanProfile.Model;
-                        var updatedModels = viewModel.ExternalLlmModels.Count > 0
-                            ? [.. viewModel.ExternalLlmModels]
-                            : lanProfile.DiscoveredModels;
-                        var nextProfile = lanProfile with
-                        {
-                            BaseUrl = vmUrl,
-                            Model = updatedModel,
-                            AsyncTranslation = vmAsync,
-                            DiscoveredModels = updatedModels,
-                        };
-                        if (nextProfile != lanProfile)
-                        {
-                            _providers[idx] = nextProfile;
-                            changed = true;
-                        }
-                        if (vmEnabled && _activeProviderId is null)
-                        {
-                            _activeProviderId = lanProfile.Id;
-                            changed = true;
-                        }
-                        if (changed)
-                        {
-                            SaveToDiskLocked();
-                        }
-                    }
                 }
             }
 
@@ -607,88 +649,92 @@ public sealed partial class TranslationProviderManager : ObservableObject
     }
 
     /// <summary>
-    /// Keeps the saved LAN/Ollama provider synchronized when the user edits the LAN LLM section in Settings.
-    /// Never overwrites the LAN provider with a cloud provider URL.
+    /// Takes an edit of the LAN LLM section in Settings into the saved providers. It concerns the active LAN provider, or
+    /// else the one with the address of the section; every other provider stays as it is. Never overwrites the LAN provider
+    /// with a cloud provider URL.
+    /// <para>
+    /// The section has no save button, so this runs with every keystroke: a key that belongs to the previous address is not
+    /// used for the new one, but it is only withheld, and used again when the address comes back.
+    /// </para>
     /// </summary>
     public void SyncFromLegacyLanSettings(SubtitleViewModel? viewModel)
     {
         if (viewModel is null) return;
         var vmUrl = (viewModel.ExternalLlmUrl ?? "").Trim();
         var vmModel = (viewModel.ExternalLlmModel ?? "").Trim();
-        var vmAsync = viewModel.ExternalLlmAsync;
         var vmEnabled = viewModel.ExternalLlmEnabled;
 
-        if (!string.IsNullOrWhiteSpace(vmUrl) && !IsCloudProviderUrl(vmUrl))
+        if (vmUrl.Length == 0 || IsCloudProviderUrl(vmUrl))
         {
-            lock (_lock)
-            {
-                var existing = _providers.FirstOrDefault(p =>
-                    string.Equals(p.PresetId, "lan", StringComparison.OrdinalIgnoreCase));
-                var activeIsCloud = _activeProviderId is { } curActiveId &&
-                    _providers.FirstOrDefault(p => p.Id == curActiveId) is { } curActive &&
-                    !string.Equals(curActive.PresetId, "lan", StringComparison.OrdinalIgnoreCase);
+            if (!vmEnabled && ActiveProvider is { } current && IsLanServer(current)) SetActiveProvider(null);
+            return;
+        }
 
-                if (existing is not null)
-                {
-                    var idx = _providers.FindIndex(p => p.Id == existing.Id);
-                    var discovered = viewModel.ExternalLlmModels.Count > 0
-                        ? [.. viewModel.ExternalLlmModels]
-                        : existing.DiscoveredModels;
-                    _providers[idx] = existing with
-                    {
-                        BaseUrl = vmUrl,
-                        Model = !string.IsNullOrWhiteSpace(vmModel) ? vmModel : existing.Model,
-                        AsyncTranslation = vmAsync,
-                        DiscoveredModels = discovered,
-                    };
-                    if (vmEnabled && !activeIsCloud)
-                    {
-                        _activeProviderId = existing.Id;
-                    }
-                    else if (!vmEnabled && _activeProviderId == existing.Id)
-                    {
-                        _activeProviderId = null;
-                    }
-                    SaveToDiskLocked();
-                }
-                else if (vmEnabled)
-                {
-                    var preset = GetPreset("lan");
-                    var created = new TranslationProviderProfile
-                    {
-                        Id = Guid.NewGuid(),
-                        Name = preset.Name,
-                        PresetId = "lan",
-                        BaseUrl = vmUrl,
-                        ApiKey = "",
-                        Model = vmModel,
-                        AsyncTranslation = vmAsync,
-                        DiscoveredModels = viewModel.ExternalLlmModels.Count > 0 ? [.. viewModel.ExternalLlmModels] : [],
-                    };
-                    _providers.Add(created);
-                    if (!activeIsCloud)
-                    {
-                        _activeProviderId = created.Id;
-                    }
-                    SaveToDiskLocked();
-                }
-            }
-            SyncToEngineState();
-            NotifyStateChanged();
-        }
-        else if (!vmEnabled)
+        var changed = false;
+        lock (_lock)
         {
-            if (ActiveProvider is { } active && string.Equals(active.PresetId, "lan", StringComparison.OrdinalIgnoreCase))
+            var active = _providers.FirstOrDefault(p => p.Id == _activeProviderId);
+            var otherIsActive = active is not null && !IsLanServer(active);
+            var target = otherIsActive ? null : active;
+            var addressFollows = target is not null;
+            target ??= _providers.FirstOrDefault(p => IsLanServer(p) && HasAddress(p, vmUrl));
+            if (target is null && _providers.FirstOrDefault(p => p.Id == _lanSectionProviderId) is { } added)
             {
-                SetActiveProvider(null);
+                target = added;
+                addressFollows = true;
+            }
+
+            if (target is not null)
+            {
+                var index = _providers.FindIndex(p => p.Id == target.Id);
+                _providers[index] = (addressFollows ? MoveTo(target, vmUrl) : target) with
+                {
+                    Model = vmModel.Length > 0 ? vmModel : target.Model,
+                    AsyncTranslation = viewModel.ExternalLlmAsync,
+                    DiscoveredModels = viewModel.ExternalLlmModels.Count > 0 ? [.. viewModel.ExternalLlmModels] : target.DiscoveredModels,
+                };
+            }
+            else if (vmEnabled && (!otherIsActive || !_providers.Any(IsLanServer)))
+            {
+                target = AddLanServerLocked(viewModel, vmUrl);
+                _lanSectionProviderId = target.Id;
+            }
+
+            if (target is not null)
+            {
+                if (vmEnabled && !otherIsActive) _activeProviderId = target.Id;
+                else if (!vmEnabled && _activeProviderId == target.Id) _activeProviderId = null;
+                SaveToDiskLocked();
+                changed = true;
             }
         }
+        SyncToEngineState();
+        if (changed) NotifyStateChanged();
+    }
+
+    /// <summary>A new provider, without a key, for the server of the LAN section in Settings.</summary>
+    private TranslationProviderProfile AddLanServerLocked(SubtitleViewModel viewModel, string url)
+    {
+        var preset = GetPreset("lan");
+        var added = new TranslationProviderProfile
+        {
+            Id = Guid.NewGuid(),
+            Name = preset.Name,
+            PresetId = preset.Id,
+            BaseUrl = url,
+            Model = (viewModel.ExternalLlmModel ?? "").Trim(),
+            AsyncTranslation = viewModel.ExternalLlmAsync,
+            DiscoveredModels = [.. viewModel.ExternalLlmModels],
+        };
+        _providers.Add(added);
+        return added;
     }
 
     /// <summary>
     /// Synchronizes the active provider into both <see cref="ExternalLlmState.Shared"/> and <paramref name="viewModel"/>.
-    /// When a non-LAN cloud provider is active, preserves <see cref="SubtitleViewModel.ExternalLlmUrl"/> and
-    /// <see cref="SubtitleViewModel.ExternalLlmModel"/> so the user's local LAN address (<c>mac-studio.local</c>) is never overwritten.
+    /// When a non-LAN cloud provider is active, preserves <see cref="SubtitleViewModel.ExternalLlmUrl"/> so the user's local
+    /// LAN address (<c>mac-studio.local</c>) is never overwritten; the other LAN settings follow the saved provider with that
+    /// address, so that the next edit of the LAN section does not take a change made in the providers list back.
     /// </summary>
     public void ApplyToViewModel(SubtitleViewModel? viewModel)
     {
@@ -697,20 +743,13 @@ public sealed partial class TranslationProviderManager : ObservableObject
         var active = ActiveProvider;
         if (active is not null && !string.IsNullOrWhiteSpace(active.BaseUrl))
         {
-            var isLan = string.Equals(active.PresetId, "lan", StringComparison.OrdinalIgnoreCase);
-            if (isLan)
+            if (IsLanServer(active))
             {
                 viewModel.ActiveProviderName = null;
                 viewModel.ActiveProviderModel = null;
                 viewModel.ActiveProviderAsync = false;
-                if (!IsCloudProviderUrl(active.BaseUrl))
-                {
-                    viewModel.ExternalLlmUrl = active.BaseUrl.Trim();
-                }
-                if (!string.IsNullOrWhiteSpace(active.Model))
-                {
-                    viewModel.ExternalLlmModel = active.Model.Trim();
-                }
+                viewModel.ExternalLlmUrl = active.BaseUrl.Trim();
+                viewModel.ExternalLlmModel = active.Model.Trim();
                 viewModel.ExternalLlmAsync = active.AsyncTranslation;
                 viewModel.ExternalLlmEnabled = true;
             }
@@ -719,6 +758,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 viewModel.ActiveProviderName = active.Name;
                 viewModel.ActiveProviderModel = active.Model.Trim();
                 viewModel.ActiveProviderAsync = active.AsyncTranslation;
+                ShowLanServer(viewModel);
             }
         }
         else
@@ -727,9 +767,17 @@ public sealed partial class TranslationProviderManager : ObservableObject
             viewModel.ActiveProviderModel = null;
             viewModel.ActiveProviderAsync = false;
             viewModel.ExternalLlmEnabled = false;
+            ShowLanServer(viewModel);
         }
         // The view model's setters wrote their own values into the shared state.
         SyncToEngineState();
+    }
+
+    private void ShowLanServer(SubtitleViewModel viewModel)
+    {
+        if (Providers.FirstOrDefault(p => IsLanServer(p) && HasAddress(p, viewModel.ExternalLlmUrl)) is not { } lan) return;
+        viewModel.ExternalLlmModel = lan.Model.Trim();
+        viewModel.ExternalLlmAsync = lan.AsyncTranslation;
     }
 
     /// <summary>
@@ -1158,7 +1206,8 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 provider = EncryptPlaintextKey(provider);
                 keysMoved |= provider.KeyStatus == ApiKeyStatus.Stored;
             }
-            else if (_providers.FirstOrDefault(p => p.Id == saved.Id) is { KeyStatus: ApiKeyStatus.NotSaved } current)
+            else if (_providers.FirstOrDefault(p => p.Id == saved.Id) is { KeyStatus: ApiKeyStatus.NotSaved } current &&
+                     KeyMayFollow(current.BaseUrl, provider.BaseUrl))
             {
                 provider = provider with { ApiKey = current.ApiKey, KeyStatus = current.KeyStatus };
             }
@@ -1172,46 +1221,63 @@ public sealed partial class TranslationProviderManager : ObservableObject
     }
 
     private TranslationProviderProfile ReadKey(TranslationProviderProfile provider) =>
-        _keys.TryRead(provider.Id, out var key)
-            ? provider with { ApiKey = key.Trim(), KeyStatus = ApiKeyStatus.Stored }
-            : provider with { ApiKey = "", KeyStatus = ApiKeyStatus.Unreadable };
+        provider.KeyBaseUrl is not null
+            ? provider with { ApiKey = "", KeyStatus = ApiKeyStatus.Withheld }
+            : _keys.TryRead(provider.Id, out var key)
+                ? provider with { ApiKey = key.Trim(), KeyStatus = ApiKeyStatus.Stored }
+                : provider with { ApiKey = "", KeyStatus = ApiKeyStatus.Unreadable };
 
-    /// <summary>Stores a key the user entered, or deletes the stored one when <paramref name="key"/> is empty.</summary>
-    private TranslationProviderProfile StoreEnteredKey(TranslationProviderProfile provider, string key)
-    {
-        var stored = key.Length > 0 ? _keys.Set(provider.Id, key, replaceUnreadable: true) : _keys.Remove(provider.Id);
-        return provider with { ApiKey = key, KeyStatus = stored ? ApiKeyStatus.Stored : ApiKeyStatus.NotSaved };
-    }
+    /// <summary>Stores a key the user entered, or deletes the stored one when it is empty.</summary>
+    private TranslationProviderProfile StoreEnteredKey(TranslationProviderProfile provider) =>
+        (provider.ApiKey.Length > 0 ? _keys.Set(provider.Id, provider.ApiKey, replaceUnreadable: true) : _keys.Remove(provider.Id))
+            ? provider with { KeyStatus = ApiKeyStatus.Stored, KeyBaseUrl = null }
+            : provider with { KeyStatus = ApiKeyStatus.NotSaved };
 
     /// <summary>Moves the plain-text key of an earlier version into the encrypted store, which is left alone if unreadable.</summary>
-    private TranslationProviderProfile EncryptPlaintextKey(TranslationProviderProfile provider) => provider with
-    {
-        KeyStatus = _keys.Set(provider.Id, provider.ApiKey, replaceUnreadable: false)
-            ? ApiKeyStatus.Stored
-            : ApiKeyStatus.PlaintextOnDisk,
-    };
+    private TranslationProviderProfile EncryptPlaintextKey(TranslationProviderProfile provider) =>
+        _keys.Set(provider.Id, provider.ApiKey, replaceUnreadable: false)
+            ? provider with { KeyStatus = ApiKeyStatus.Stored, KeyBaseUrl = null }
+            : provider with { KeyStatus = ApiKeyStatus.PlaintextOnDisk };
 
-    private void SaveToDiskLocked()
+    /// <summary>
+    /// Saves the providers and then the entered keys, in this order: a new key must never be stored while the file still
+    /// names the server of the old one, where the next start would send it.
+    /// </summary>
+    /// <returns><c>false</c> when the file could not be written; the state is kept in memory and saved with the next change.</returns>
+    private bool SaveToDiskLocked()
     {
-        if (!PrepareSaveLocked()) return;
+        if (!PrepareSaveLocked()) return false;
         for (var i = 0; i < _providers.Count; i++)
         {
             var provider = _providers[i];
             _providers[i] = provider.KeyStatus switch
             {
                 ApiKeyStatus.Unreadable => ReadKey(provider),
-                ApiKeyStatus.NotSaved => StoreEnteredKey(provider, provider.ApiKey),
                 ApiKeyStatus.PlaintextOnDisk => EncryptPlaintextKey(provider),
                 _ => provider,
             };
         }
+        if (!WriteStateLocked()) return false;
+
+        var released = false;
+        for (var i = 0; i < _providers.Count; i++)
+        {
+            if (_providers[i].KeyStatus != ApiKeyStatus.NotSaved) continue;
+            var wasBound = _providers[i].KeyBaseUrl is not null;
+            _providers[i] = StoreEnteredKey(_providers[i]);
+            released |= wasBound && _providers[i].KeyBaseUrl is null;
+        }
+        return !released || WriteStateLocked();
+    }
+
+    private bool WriteStateLocked()
+    {
         var state = new PersistedState
         {
             ActiveProviderId = _activeProviderId,
             Providers = [.. _providers.Select(p => p.KeyStatus == ApiKeyStatus.PlaintextOnDisk ? p : p with { ApiKey = "" })],
         };
-        // If the write fails, the state is kept in memory for the current session.
-        ProviderFiles.Write(FilePath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonOptions)));
+        return ProviderFiles.Write(FilePath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonOptions)));
     }
 
     /// <summary>
@@ -1226,9 +1292,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
             if (onDisk is not null)
             {
                 var saved = LoadProvidersLocked(onDisk, out _);
-                var known = _providers.Select(p => saved.FirstOrDefault(s => s.Id == p.Id) is { } s
-                    ? p with { ApiKey = s.ApiKey, KeyStatus = s.KeyStatus }
-                    : p);
+                var known = _providers.Select(p => saved.FirstOrDefault(s => s.Id == p.Id) is { } s ? WithKeyOf(p, s) : p);
                 _providers = [.. saved.Where(s => _providers.All(p => p.Id != s.Id)), .. known];
                 if (_activeProviderId is null && _providers.Any(p => p.Id == onDisk.ActiveProviderId))
                     _activeProviderId = onDisk.ActiveProviderId;
@@ -1240,6 +1304,15 @@ public sealed partial class TranslationProviderManager : ObservableObject
             _fileProblem = FileProblem.None;
         }
         return true;
+    }
+
+    /// <summary><paramref name="provider"/> with the key found on disk, as far as that may be used for its address here.</summary>
+    private TranslationProviderProfile WithKeyOf(TranslationProviderProfile provider, TranslationProviderProfile onDisk)
+    {
+        if (provider.KeyStatus == ApiKeyStatus.NotSaved)
+            return provider with { KeyBaseUrl = StoredKeyBinding(onDisk, provider.BaseUrl) };
+        var moved = MoveTo(onDisk, provider.BaseUrl);
+        return provider with { ApiKey = moved.ApiKey, KeyStatus = moved.KeyStatus, KeyBaseUrl = moved.KeyBaseUrl };
     }
 
     private void OnBrokerEvent(StateSyncEvent evt)
