@@ -2389,10 +2389,29 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         RedoCommand?.NotifyCanExecuteChanged();
     }
 
+    /// <summary>How long the end of the app waits for its engines to be gone, and then for its folders to be deleted.</summary>
+    private static readonly TimeSpan ExitPatience = TimeSpan.FromSeconds(3);
+
+    private const string AppProcess = "SubtitleAdder";
+    private const string EngineProcess = "subtitle-engine";
+
+    /// <summary>Whether another process with this name runs (another instance of the app, or an engine); replaced by tests.</summary>
+    internal static Func<string, bool> IsOtherRunning { get; set; } = name =>
+        (name == AppProcess && StateSyncBroker.Shared.HasOtherActiveInstances) || FindOtherProcess(name);
+
     public void Dispose()
     {
+        _playlistCts?.Cancel();
         StopJob();
         LeaveTracks();
+        // The engines were killed just now. Until they are gone they keep files open and look like those of another instance,
+        // for whose sake the cleanup would leave everything recent. (With another instance they can't be told from its own.)
+        if (!IsOtherRunning(AppProcess))
+        {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (IsOtherRunning(EngineProcess) && waited.Elapsed < ExitPatience) Thread.Sleep(25);
+        }
+        ScratchFolder.DeleteAll(ExitPatience);
         foreach (var path in _sessionTempFiles) DeleteQuietly(path);
         _sessionTempFiles.Clear();
         CleanupTempDirectory();
@@ -2400,6 +2419,10 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         _languageState.LanguageChanged -= OnLanguageChanged;
     }
 
+    /// <summary>
+    /// Empties the app's temp folder, at launch and on exit. The scratch folders of a running app, this one or another
+    /// instance, always stay; of the other files recent ones stay while another instance (or an engine) runs.
+    /// </summary>
     public static void CleanupTempDirectory()
     {
         try
@@ -2407,10 +2430,26 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             var tempDir = Path.Combine(Path.GetTempPath(), "SubtitleAdder");
             if (!Directory.Exists(tempDir)) return;
 
-            var anotherInstanceRunning = StateSyncBroker.Shared.HasOtherActiveInstances || IsAnotherInstanceOrEngineRunning();
+            var anotherInstanceRunning = IsOtherRunning(AppProcess) || IsOtherRunning(EngineProcess);
             var nowUtc = DateTime.UtcNow;
 
-            foreach (var file in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories))
+            // A folder can go while it is listed: this app deletes its own in the background.
+            static List<string> FilesIn(string folder, SearchOption depth)
+            {
+                try
+                {
+                    return [.. Directory.EnumerateFiles(folder, "*", depth)];
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return [];
+                }
+            }
+
+            var files = FilesIn(tempDir, SearchOption.TopDirectoryOnly).Concat(Directory.GetDirectories(tempDir)
+                .Where(folder => !ScratchFolder.IsInUse(folder))
+                .SelectMany(folder => FilesIn(folder, SearchOption.AllDirectories)));
+            foreach (var file in files)
             {
                 try
                 {
@@ -2434,7 +2473,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 try
                 {
                     // Deepest first, so that a folder of empty folders goes too.
-                    foreach (var folder in Directory.EnumerateDirectories(tempDir, "*", SearchOption.AllDirectories)
+                    foreach (var folder in Directory.EnumerateDirectories(tempDir)
+                                 .Where(folder => !ScratchFolder.IsInUse(folder))
+                                 .SelectMany(folder => Directory.EnumerateDirectories(folder, "*", SearchOption.AllDirectories).Append(folder))
                                  .OrderByDescending(d => d.Length).ToList())
                     {
                         // A folder just made is about to be used.
@@ -2457,30 +2498,19 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static bool IsAnotherInstanceOrEngineRunning()
+    private static bool FindOtherProcess(string name)
     {
         try
         {
-            var currentPid = Environment.ProcessId;
-            foreach (var proc in System.Diagnostics.Process.GetProcessesByName("SubtitleAdder"))
-            {
-                using (proc)
-                {
-                    if (proc.Id != currentPid) return true;
-                }
-            }
-            foreach (var proc in System.Diagnostics.Process.GetProcessesByName("subtitle-engine"))
-            {
-                using (proc)
-                {
-                    return true;
-                }
-            }
+            var others = System.Diagnostics.Process.GetProcessesByName(name);
+            var found = others.Any(process => process.Id != Environment.ProcessId);
+            foreach (var process in others) process.Dispose();
+            return found;
         }
         catch
         {
             // Ignore process enumeration restrictions.
+            return false;
         }
-        return false;
     }
 }

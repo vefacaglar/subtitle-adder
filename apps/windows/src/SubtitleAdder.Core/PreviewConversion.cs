@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using SubtitleAdder.EngineKit;
 
 namespace SubtitleAdder.Core;
@@ -6,12 +7,28 @@ namespace SubtitleAdder.Core;
 /// A private folder below the app's temp folder. <see cref="Dispose"/> deletes it in the background and tries again for a
 /// while when a file in it is still open (the player lets go of a file a moment later); whatever is left is removed with the
 /// whole temp folder at the next launch or exit.
+/// <para>
+/// While it is in use the app holds a file in it open, which Windows closes and deletes however the app ends. That is how the
+/// cleanup of another instance knows to leave the folder alone, no matter how old its files are.
+/// </para>
 /// </summary>
 public sealed class ScratchFolder : IDisposable
 {
+    private const string InUseFile = ".in-use";
+
+    /// <summary>The folders of this process that still exist.</summary>
+    private static readonly ConcurrentDictionary<ScratchFolder, byte> Existing = new();
+
+    private readonly FileStream _inUse;
     private int _disposed;
 
-    private ScratchFolder(string path) => FullPath = path;
+    private ScratchFolder(string path)
+    {
+        FullPath = path;
+        _inUse = new FileStream(
+            Path.Combine(path, InUseFile), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose);
+        Existing[this] = 0;
+    }
 
     public string FullPath { get; }
 
@@ -26,28 +43,63 @@ public sealed class ScratchFolder : IDisposable
         return new ScratchFolder(path);
     }
 
+    /// <summary>A running app, this one or another instance, uses the folder.</summary>
+    internal static bool IsInUse(string folder)
+    {
+        var mark = Path.Combine(folder, InUseFile);
+        if (!File.Exists(mark)) return false;
+        try
+        {
+            // Only the app that holds it open keeps it from being deleted.
+            File.Delete(mark);
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The app ends: deletes every folder of this process that is left, and waits for that, since nothing runs in the
+    /// background any more afterwards. Gives up after <paramref name="patience"/>.
+    /// </summary>
+    internal static void DeleteAll(TimeSpan patience)
+    {
+        var folders = Existing.Keys.ToList();
+        foreach (var folder in folders) folder.Dispose();
+        Task.WaitAll([.. folders.Select(folder => folder.Deletion)], patience);
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _inUse.Dispose();
         Deletion = Task.Run(async () =>
         {
-            for (var attempt = 0; attempt < 20; attempt++)
+            for (var attempt = 0; attempt < 30 && !TryDelete(); attempt++)
             {
-                try
-                {
-                    Directory.Delete(FullPath, recursive: true);
-                    return;
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    await Task.Delay(500).ConfigureAwait(false);
-                }
+                await Task.Delay(attempt < 10 ? 50 : 500).ConfigureAwait(false);
             }
+            Existing.TryRemove(this, out _);
         });
+    }
+
+    private bool TryDelete()
+    {
+        try
+        {
+            Directory.Delete(FullPath, recursive: true);
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }
 

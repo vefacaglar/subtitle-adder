@@ -26,6 +26,8 @@ internal static class TestDataFolder
             try { Directory.Delete(old, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
+        // Nor does an app or an engine the user runs change what the cleanup of the test's own temp folder does.
+        SubtitleViewModel.IsOtherRunning = _ => false;
     }
 }
 
