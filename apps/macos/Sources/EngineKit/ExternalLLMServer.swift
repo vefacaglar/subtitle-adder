@@ -108,6 +108,8 @@ public enum ExternalLLMServer {
     static func mayReceiveKeyOverHTTP(_ host: String) -> Bool {
         var name = host.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "[]")))
         name = String(name.prefix { $0 != "%" }).lowercased()
+        // Name lookup reads these as dots: "example\u{3002}com" is example.com.
+        for dot in ["\u{3002}", "\u{FF0E}", "\u{FF61}"] { name = name.replacingOccurrences(of: dot, with: ".") }
         while name.hasSuffix(".") { name.removeLast() }
         if name.isEmpty { return false }
         var v6 = in6_addr()

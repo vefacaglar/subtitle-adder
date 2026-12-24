@@ -36,6 +36,13 @@ import Testing
 
 /// The key goes over plain http only where the engine would send it too (`is_local_network_host`).
 @Suite struct KeyDestinationTests {
+    @Test func fullWidthDotsDoNotMakeAnInternetHostLocal() {
+        for host in ["example\u{3002}com", "example\u{FF0E}com", "api\u{FF61}openai\u{FF61}com"] {
+            #expect(!ExternalLLMServer.mayReceiveKeyOverHTTP(host), "\(host) is not local")
+        }
+        #expect(ExternalLLMServer.mayReceiveKeyOverHTTP("mac\u{3002}local"))
+    }
+
     @Test func theKeyFollowsTheEnginesHostList() {
         for host in [
             "localhost", "127.0.0.1", "127.1", "2130706433", "10.0.0.2", "192.168.1.50", "172.31.0.1", "100.64.0.1",
