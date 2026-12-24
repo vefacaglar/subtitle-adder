@@ -95,6 +95,26 @@ public class JobSnapshotTests
         });
 
     [Fact]
+    public Task AFailedTranscriptionEndsItsBackgroundTranslationToo() =>
+        WithBackgroundTranslation(async (vm, engine) =>
+        {
+            vm.Language = "en";
+            vm.TranslationTarget = "tr";
+            vm.OpenVideo("failing.mp4");
+            vm.GenerateAndTranslate();
+            engine.TranscribeCalls[0].Channel.Writer.TryWrite(new EngineEvent.Partial("en", Lines(14)));
+            await Until(() => engine.TranslateCalls.Count == 1, "background batch");
+            engine.TranscribeCalls[0].Channel.Writer.TryComplete(EngineException.Failed("boom"));
+            await vm.CurrentJob;
+            Assert.Equal(JobStatusKind.Failed, vm.StatusKind);
+            // The batch is stopped: nothing it still says makes the video look busy again.
+            engine.FinishTranslate(0, Translated(engine.TranslateCalls[0]));
+            for (var i = 0; i < 20; i++) await Task.Delay(10);
+            Assert.False(vm.IsWorking || vm.IsAsyncTranslating);
+            Assert.True(vm.GenerateCommand.CanExecute(null));
+        });
+
+    [Fact]
     public async Task APlaylistRunKeepsTheModelsAndTheFormatItWasStartedWith()
     {
         var folder = Directory.CreateTempSubdirectory("playlist-snapshot-").FullName;

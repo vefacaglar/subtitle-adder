@@ -33,7 +33,11 @@ public sealed partial class SubtitleViewModel
     private void TranslateCore(bool reuseExistingTranslations, IReadOnlySet<Guid>? selectedUids = null) =>
         TranslateCoreForVideo(_video, reuseExistingTranslations, selectedUids);
 
-    private void TranslateCoreForVideo(
+    /// <summary>
+    /// Starts a translation (or, with every line translated already, its save) and returns its task; <c>null</c> when none was
+    /// started: it can't be, there is nothing to do, or it waits in the queue.
+    /// </summary>
+    private Task? TranslateCoreForVideo(
         string? jobVideo,
         bool reuseExistingTranslations,
         IReadOnlySet<Guid>? selectedUids = null,
@@ -50,10 +54,11 @@ public sealed partial class SubtitleViewModel
         {
             if (externalCompletion is not null)
             {
+                LetGo(jobVideo);
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
         if (Catalog.Engine is not { } engine)
         {
@@ -63,7 +68,7 @@ public sealed partial class SubtitleViewModel
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
         if (IsForegroundVideo(jobVideo))
         {
@@ -85,7 +90,7 @@ public sealed partial class SubtitleViewModel
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
         if (model == "nllb-1.3b" && source is null && !IsExternalLlmActive)
         {
@@ -95,9 +100,9 @@ public sealed partial class SubtitleViewModel
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
-        if (BlockedOffline([model], selectedUids is null ? Translate : () =>
+        if (BlockedOffline(jobVideo, [model], selectedUids is null ? Translate : () =>
             TranslateCoreForVideo(jobVideo, reuseExistingTranslations: false, selectedUids: selectedUids)))
         {
             if (externalCompletion is not null)
@@ -105,7 +110,7 @@ public sealed partial class SubtitleViewModel
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
 
         session.SavedSubtitleName = null;
@@ -128,7 +133,7 @@ public sealed partial class SubtitleViewModel
                 autoSave,
                 exportFormat,
                 selectedUids);
-            return;
+            return null;
         }
 
         var request = selectedUids is not null
@@ -143,18 +148,14 @@ public sealed partial class SubtitleViewModel
             SetSessionStatus(jobVideo, JobStatus.FinishedStatus);
             if (autoSave && CanAutoSave(jobVideo))
             {
-                CurrentJob = SaveSessionSubtitleToVideoFolderAsync(jobVideo, exportFormat, externalCompletion);
-                return;
+                return CurrentJob = SaveSessionSubtitleToVideoFolderAsync(jobVideo, exportFormat, externalCompletion);
             }
-            // The background pass already translated every line. Do not leave CurrentJob pointing
-            // to the parent transcription task: its completion callback would await itself.
-            CurrentJob = Task.CompletedTask;
             if (externalCompletion is not null)
             {
                 externalCompletion.TrySetResult(true);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
         var totalCount = Math.Max(1, session.Sentences.Count);
         var alreadyDoneCount = reuseExistingTranslations ? Math.Max(0, session.Sentences.Count - request.Count) : 0;
@@ -214,6 +215,7 @@ public sealed partial class SubtitleViewModel
             }).ConfigureAwait(false);
             if (saveTask is not null) await saveTask.ConfigureAwait(false);
         }, externalCompletion: externalCompletion);
+        return CurrentJob;
     }
 
     /// <summary>

@@ -33,6 +33,9 @@ internal sealed class TrackEngine : IEngineClient
     public List<Read> Reads { get; } = [];
     public List<int?> AudioExtractions { get; } = [];
 
+    /// <summary>What extracting a video's audio says; nothing by default.</summary>
+    public Func<string, IAsyncEnumerable<EngineEvent>> Extraction { get; set; } = _ => AsyncEnumerable.Empty<EngineEvent>();
+
     public Task<MediaTracks> TracksAsync(string media, CancellationToken cancellationToken = default) =>
         Task.FromResult(Media.GetValueOrDefault(media, MediaTracks.Empty));
 
@@ -54,7 +57,7 @@ internal sealed class TrackEngine : IEngineClient
     public IAsyncEnumerable<EngineEvent> ExtractAudio(string video, string outDir, int? audioTrack, CancellationToken cancellationToken = default)
     {
         lock (AudioExtractions) AudioExtractions.Add(audioTrack);
-        return AsyncEnumerable.Empty<EngineEvent>();
+        return Extraction(video);
     }
 
     public IAsyncEnumerable<EngineEvent> Transcribe(string video, string outDir, TranscribeOptions? options = null, CancellationToken cancellationToken = default) =>

@@ -426,12 +426,13 @@ public sealed partial class SubtitleViewModel
     }
 
     /// <summary>
-    /// A batch run gets to <paramref name="video"/>: lines of a track nobody changed are no lines to it, and neither is what a
-    /// stopped transcription left behind, so it transcribes the video. Text being typed into them is committed first; then
-    /// they are the user's.
+    /// A batch run gets to <paramref name="video"/> and takes over what the queue was to do with it. Lines of a track nobody
+    /// changed are no lines to it, and neither is what a stopped transcription left behind while it is neither edited nor
+    /// translated, so it transcribes the video. Text being typed into them is committed first; then they are the user's.
     /// </summary>
     private void DropLinesForBatch(string video)
     {
+        DropQueuedJob(video);
         if (IsForegroundVideo(video))
         {
             FinishEditing();

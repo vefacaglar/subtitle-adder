@@ -786,26 +786,50 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// In offline mode a catalog model that is not on disk can't be downloaded: fails before starting, with a retry that goes
-    /// online. Models the catalog doesn't know (catalog not loaded yet) are left to the engine, which reports them too.
+    /// online. This one is for a batch run, which the user starts whatever video is open.
     /// </summary>
     private bool BlockedOffline(IEnumerable<string> modelIds, Action retry)
     {
         _offlineRetry = null;
-        if (!_offlineMode) return false;
+        if (OfflineFailure(modelIds) is not { } failure) return false;
+        // Set before the status, so views reacting to the status change already see the retry.
+        _offlineRetry = retry;
+        Status = failure;
+        OnPropertyChanged(nameof(CanGoOnlineAndRetry));
+        return true;
+    }
+
+    /// <summary>
+    /// The same for a job: the failure is its video's, which may be in the background by the time the job gets here. The retry
+    /// works on the opened video, so it is offered only there.
+    /// </summary>
+    private bool BlockedOffline(string? jobVideo, IEnumerable<string> modelIds, Action retry)
+    {
+        var opened = IsForegroundVideo(jobVideo);
+        if (opened) _offlineRetry = null;
+        if (OfflineFailure(modelIds) is not { } failure) return false;
+        if (opened) _offlineRetry = retry;
+        SetSessionStatus(jobVideo, failure);
+        if (opened) OnPropertyChanged(nameof(CanGoOnlineAndRetry));
+        return true;
+    }
+
+    /// <summary>
+    /// The failure when offline mode keeps one of these models from being downloaded, else <c>null</c>. Models the catalog
+    /// doesn't know (catalog not loaded yet) are left to the engine, which reports them too.
+    /// </summary>
+    private JobStatus.Failed? OfflineFailure(IEnumerable<string> modelIds)
+    {
+        if (!_offlineMode) return null;
         var filteredIds = IsExternalLlmActive
             ? modelIds.Where(id => Catalog.TranslationModels.All(m => m.Id != id))
             : modelIds;
         var missing = filteredIds
             .Where(id => Catalog.Models.FirstOrDefault(m => m.Id == id) is { Downloaded: false })
             .ToList();
-        if (missing.Count == 0) return false;
-        // Set before the status, so views reacting to the status change already see the retry.
-        _offlineRetry = retry;
-        Status = new JobStatus.Failed(new LocalizedMessage(
+        return missing.Count == 0 ? null : new JobStatus.Failed(new LocalizedMessage(
             "offline:" + string.Join(",", missing),
             () => L("%@ indirilmemiş. Çevrimdışı mod açıkken model indirilemez.", string.Join(", ", missing.Select(ModelLabel.Name)))));
-        OnPropertyChanged(nameof(CanGoOnlineAndRetry));
-        return true;
     }
 
     /// <summary>Label of a speaker count choice ("Otomatik" for 0).</summary>
@@ -1549,6 +1573,30 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         CurrentJob = queued.Completion.Task;
     }
 
+    /// <summary>
+    /// Takes a video's job out of the queue, and the video is free again; <c>false</c> if none waits. Its row in the list is left
+    /// to the caller.
+    /// </summary>
+    private bool DropQueuedJob(string? video)
+    {
+        var index = _queuedVideoJobs.FindIndex(job => IsSamePath(job.VideoPath, video));
+        if (index < 0) return false;
+        var dropped = _queuedVideoJobs[index];
+        _queuedVideoJobs.RemoveAt(index);
+        dropped.Completion.TrySetResult(false);
+        if (GetOrCreateSession(video).Status is JobStatus.Working) SetSessionStatus(video, JobStatus.IdleStatus);
+        NoteLock();
+        return true;
+    }
+
+    /// <summary>The job of a video was stopped, or had nothing to do: the video is not busy any more, and its row goes.</summary>
+    private void LetGo(string? video)
+    {
+        SetSessionAsyncTranslating(video, false, null);
+        if (GetOrCreateSession(video).Status is JobStatus.Working) SetSessionStatus(video, JobStatus.IdleStatus);
+        if (video is not null) RemovePendingPlaylistItemForVideo(video);
+    }
+
     private void ExecuteQueuedVideoJob(QueuedVideoJob queued)
     {
         var session = GetOrCreateSession(queued.VideoPath);
@@ -1774,18 +1822,16 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 Status = new JobStatus.Failed(LocalizedMessage.Key("Altyazı dosyasında geçerli satır bulunamadı."));
                 return false;
             }
-            if (_isJobRunning && string.Equals(_activeJobVideo, _video, StringComparison.OrdinalIgnoreCase))
-            {
-                StopJob();
-                if (_queuedVideoJobs.Count == 0)
-                {
-                    Catalog.ActiveModels = new HashSet<string>();
-                }
-            }
+            // The file takes the place of what a job makes: a running one stops, and one that waits would wipe the file's lines.
+            var stopped = _isJobRunning && IsSamePath(_activeJobVideo, _video);
+            if (stopped) StopJob();
+            var dropped = DropQueuedJob(_video);
             CancelTextRead();
             FinishEditing();
             PutLines(_video, LinesState.OfFile(path, parsed), K("Altyazı Dosyasını Yükle"));
             DisplayMode = SubtitleDisplay.Original;
+            if (stopped || dropped) SetSessionStatus(_video, JobStatus.FinishedStatus);   // for its row in the list
+            if (stopped) AdvanceJobQueueOrFinish();
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -1815,7 +1861,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     private void GenerateCore(bool chainTranslate) =>
         GenerateCoreForVideo(_video, chainTranslate);
 
-    private void GenerateCoreForVideo(
+    /// <summary>Starts a transcription and returns its task; <c>null</c> when none was started (it can't be, or it waits in the queue).</summary>
+    private Task? GenerateCoreForVideo(
         string? jobVideo,
         bool chainTranslate,
         string? sourceLanguageOverride = null,
@@ -1836,7 +1883,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
 
         var session = GetOrCreateSession(video);
@@ -1848,7 +1895,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
 
         var rawLanguage = sourceLanguageOverride ?? _language;
@@ -1863,14 +1910,14 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         var neededList = new List<string> { runningModel };
         if (diarize) neededList.Add(DiarizationModelId);
         if (chainTranslate) neededList.Add(translationModel);
-        if (BlockedOffline(neededList, chainTranslate ? GenerateAndTranslate : Generate))
+        if (BlockedOffline(video, neededList, chainTranslate ? GenerateAndTranslate : Generate))
         {
             if (externalCompletion is not null)
             {
                 externalCompletion.TrySetResult(false);
                 AdvanceJobQueueOrFinish();
             }
-            return;
+            return null;
         }
 
         if (IsForegroundVideo(video))
@@ -1896,7 +1943,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 speakerCount,
                 autoSave,
                 exportFormat);
-            return;
+            return null;
         }
 
         SetSessionStatus(video, new JobStatus.Working(LocalizedMessage.Key("Başlıyor…"), null), PlaylistItemState.Working);
@@ -2025,6 +2072,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 }).ConfigureAwait(false);
                 return;
             }
+            // Only what was really started is waited for: without a translation CurrentJob is still this very job.
             Task? nextJob = null;
             await _ui.InvokeAsync(() =>
             {
@@ -2038,7 +2086,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                     {
                         effTarget = alt.Code;
                     }
-                    TranslateCoreForVideo(
+                    nextJob = TranslateCoreForVideo(
                         video,
                         reuseExistingTranslations: asyncPreTranslate,
                         selectedUids: null,
@@ -2049,7 +2097,6 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                         exportFormatOverride: exportFormat,
                         externalCompletion: externalCompletion,
                         bypassQueueCheck: true);
-                    nextJob = CurrentJob;
                 }
                 else if (session.Status is not JobStatus.Failed)
                 {
@@ -2058,39 +2105,33 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             }).ConfigureAwait(false);
             if (nextJob is not null) await nextJob.ConfigureAwait(false);
         } : null, finishBeforeOnSuccess: !(chainTranslate || asyncPreTranslate), externalCompletion: externalCompletion);
+        return CurrentJob;
     }
 
     /// <summary>Stops the running subtitle or translation job (and any batch playlist); the state goes back to idle.</summary>
     public void Cancel()
     {
-        if (!_isPlaylistRunning && _video is not null && !string.Equals(_activeJobVideo, _video, StringComparison.OrdinalIgnoreCase))
+        if (!_isPlaylistRunning && _video is not null && !IsSamePath(_activeJobVideo, _video) && DropQueuedJob(_video))
         {
-            var queuedIdx = _queuedVideoJobs.FindIndex(q => string.Equals(q.VideoPath, _video, StringComparison.OrdinalIgnoreCase));
-            if (queuedIdx >= 0)
-            {
-                var removed = _queuedVideoJobs[queuedIdx];
-                _queuedVideoJobs.RemoveAt(queuedIdx);
-                removed.Completion.TrySetResult(false);
-                SetSessionStatus(_video, JobStatus.IdleStatus);
-                RemovePendingPlaylistItemForVideo(_video);
-                return;
-            }
+            RemovePendingPlaylistItemForVideo(_video);
+            return;
         }
 
-        foreach (var q in _queuedVideoJobs)
+        foreach (var video in _queuedVideoJobs.Select(job => job.VideoPath).ToList())
         {
-            q.Completion.TrySetResult(false);
-            if (q.VideoPath is not null)
-            {
-                GetOrCreateSession(q.VideoPath).Status = JobStatus.IdleStatus;
-            }
+            DropQueuedJob(video);
+            LetGo(video);
         }
-        _queuedVideoJobs.Clear();
+        var (single, activeVideo) = (_isJobRunning && !_isPlaylistRunning, _activeJobVideo);
         _playlistCts?.Cancel();
-        var activeVideo = _activeJobVideo;
         StopJob();
-        if (activeVideo is not null)
+        if (single)
         {
+            LetGo(activeVideo);
+        }
+        else if (activeVideo is not null)
+        {
+            // The run itself puts the video's row back.
             SetSessionAsyncTranslating(activeVideo, false, null);
             GetOrCreateSession(activeVideo).Status = JobStatus.IdleStatus;
         }
@@ -2233,7 +2274,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         bool finishBeforeOnSuccess = true,
         TaskCompletionSource<bool>? externalCompletion = null)
     {
+        var (displaces, displaced) = (_isJobRunning && !IsSamePath(_activeJobVideo, jobVideo), _activeJobVideo);
         StopJob();
+        if (displaces && GetOrCreateSession(displaced) is { Status: JobStatus.Working } or { IsAsyncTranslating: true }) LetGo(displaced);
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         _job = cancellation;
@@ -2315,13 +2358,17 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             finally
             {
                 DiagnosticLog.Write("Job", $"Finished jobId={id}");
+                // What the job does on the side, translating the lines that are there, ends with it: also when it failed.
+                await cancellation.CancelAsync().ConfigureAwait(false);
                 await _ui.InvokeAsync(() =>
                 {
                     if (_jobId == id)
                     {
-                        externalCompletion?.TrySetResult(true);
+                        SetSessionAsyncTranslating(jobVideo, false, null);
                         AdvanceJobQueueOrFinish();
                     }
+                    // Whoever waits for a job from the queue waits no longer, also when it was stopped or replaced.
+                    externalCompletion?.TrySetResult(true);
                 }).ConfigureAwait(false);
                 cancellation.Dispose();
             }

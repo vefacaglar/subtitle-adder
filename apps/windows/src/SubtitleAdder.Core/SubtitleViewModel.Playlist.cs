@@ -177,18 +177,7 @@ public sealed partial class SubtitleViewModel
         }
         if (target is not null)
         {
-            var queuedIdx = _queuedVideoJobs.FindIndex(q => string.Equals(q.VideoPath, target.VideoPath, StringComparison.OrdinalIgnoreCase));
-            if (queuedIdx >= 0)
-            {
-                var removedQueued = _queuedVideoJobs[queuedIdx];
-                _queuedVideoJobs.RemoveAt(queuedIdx);
-                removedQueued.Completion.TrySetResult(false);
-                if (GetOrCreateSession(target.VideoPath).Status is JobStatus.Working w && w.Label.Id == "key:Sırada")
-                {
-                    GetOrCreateSession(target.VideoPath).Status = JobStatus.IdleStatus;
-                    if (IsForegroundVideo(target.VideoPath)) Status = JobStatus.IdleStatus;
-                }
-            }
+            DropQueuedJob(target.VideoPath);
         }
         var updated = _playlist.Where(i => i.Id != id).ToList();
         if (updated.Count != _playlist.Count) Playlist = updated;
@@ -201,16 +190,7 @@ public sealed partial class SubtitleViewModel
             Playlist = [.. _playlist.Where(i => i.Id == _activePlaylistItemId || i.State == PlaylistItemState.Working)];
             return;
         }
-        foreach (var q in _queuedVideoJobs)
-        {
-            q.Completion.TrySetResult(false);
-            if (q.VideoPath is not null)
-            {
-                GetOrCreateSession(q.VideoPath).Status = JobStatus.IdleStatus;
-                if (IsForegroundVideo(q.VideoPath)) Status = JobStatus.IdleStatus;
-            }
-        }
-        _queuedVideoJobs.Clear();
+        foreach (var video in _queuedVideoJobs.Select(job => job.VideoPath).ToList()) DropQueuedJob(video);
         Playlist = [.. _playlist.Where(i => _isJobRunning && string.Equals(i.VideoPath, _activeJobVideo, StringComparison.OrdinalIgnoreCase) && i.State == PlaylistItemState.Working)];
     }
 
@@ -414,6 +394,7 @@ public sealed partial class SubtitleViewModel
                 if (HoldsOnlyAPart(session))
                 {
                     // The user's edits of a part of the subtitles: neither dropped nor passed off as all of them.
+                    _activePlaylistItemId = null;
                     UpdatePlaylistItem(
                         nextItem.Id,
                         PlaylistItemState.Failed,
@@ -443,9 +424,10 @@ public sealed partial class SubtitleViewModel
                 }
 
                 // Step 2 (Stage 2 — ASR / Diarization): Run speech recognition if sentences aren't already loaded.
+                JobStatus.Failed? failed = null;
                 if (session.Sentences.Count == 0)
                 {
-                    GenerateCoreForVideo(
+                    var job = GenerateCoreForVideo(
                         nextItem.VideoPath,
                         chainTranslate: false,
                         sourceLanguageOverride: nextItem.SourceLanguage,
@@ -456,7 +438,8 @@ public sealed partial class SubtitleViewModel
                         speakerCountOverride: batchSpeakerCount,
                         exportFormatOverride: batchFormat,
                         bypassQueueCheck: true);
-                    await CurrentJob.ConfigureAwait(true);
+                    if (job is not null) await job.ConfigureAwait(true);
+                    failed = session.Status as JobStatus.Failed;
                 }
 
                 if (token.IsCancellationRequested)
@@ -465,9 +448,11 @@ public sealed partial class SubtitleViewModel
                     break;
                 }
 
-                if (session.Status is JobStatus.Failed || session.Sentences.Count == 0)
+                // Only this run's own failure: the lines of a video whose earlier job failed later on can be translated now.
+                if (failed is not null || session.Sentences.Count == 0)
                 {
-                    var errMsg = session.Status is JobStatus.Failed f1 ? f1.Message : LocalizedMessage.Verbatim(StatusText);
+                    var errMsg = failed?.Message ?? LocalizedMessage.Verbatim(StatusText);
+                    _activePlaylistItemId = null;   // this row is through: what the status says from here on is about others
                     UpdatePlaylistItem(nextItem.Id, PlaylistItemState.Failed, errMsg, null);
                     continue;
                 }
@@ -546,6 +531,11 @@ public sealed partial class SubtitleViewModel
         {
             _activePlaylistItemId = null;
             _batchAudioTracks.Clear();
+            // Everything of the run has ended: a row that still looks busy (its audio was through when the run was stopped) waits again.
+            foreach (var item in _playlist.Where(i => i.State == PlaylistItemState.Working).ToList())
+            {
+                UpdatePlaylistItem(item.Id, PlaylistItemState.Pending, LocalizedMessage.Key("Sırada"), null);
+            }
             IsPlaylistRunning = false;
         }
     }
