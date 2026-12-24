@@ -74,8 +74,11 @@ public sealed class PreviewConversion(Func<IEngineClient?> engine, IUiDispatcher
     /// <summary>The audio stream the current (or coming) copy was asked for with; <c>null</c>: the engine's choice.</summary>
     public int? AudioTrack { get; private set; }
 
-    /// <summary>Whether a copy may be made because the file does not play: once per opened video, and not after a cancel.</summary>
-    public bool CanStart => Source is not null && !_refused && !IsPreparing && PreviewPath is null;
+    /// <summary>
+    /// Whether a copy may be made because the file does not play: once per opened video, not after a cancel, and not without
+    /// an engine (then the player's own reason says more).
+    /// </summary>
+    public bool CanStart => Source is not null && !_refused && !IsPreparing && PreviewPath is null && engine() is not null;
 
     /// <summary><see cref="IsPreparing"/> changed.</summary>
     public event Action? Changed;

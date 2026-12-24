@@ -126,6 +126,19 @@ public sealed class PreviewConversionTests : IDisposable
     }
 
     [Fact]
+    public void WithoutAnEngineThePlayersOwnReasonIsShown()
+    {
+        using var conversion = new PreviewConversion(() => null, ImmediateDispatcher.Instance, _root);
+        conversion.Failed += _failed.Add;
+        conversion.Reset(@"C:\v\a.vob");
+        Assert.False(conversion.CanStart);
+        // Asked for by the user (another audio track): they are told why it does not work.
+        conversion.Start(2);
+        Assert.Single(_failed);
+        Assert.False(conversion.IsPreparing);
+    }
+
+    [Fact]
     public void OnlyMediaFilesAreConverted()
     {
         _conversion.Reset(@"C:\v\notes.txt");
