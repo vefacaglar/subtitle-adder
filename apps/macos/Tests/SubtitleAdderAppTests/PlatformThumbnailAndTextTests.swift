@@ -130,14 +130,20 @@ import Testing
 
     @Test func workStartedBeforeAResetDoesNotFillTheNewCache() async throws {
         let picture = picture
+        let calls = Calls()
+        let release = AsyncGate(limit: 1)
+        _ = await release.acquire()
         let service = ThumbnailService(generate: { _ in
-            try? await Task.sleep(for: .milliseconds(150))
+            calls.note("generate")
+            _ = await release.acquire()
+            await release.release()
             return picture
         })
         let target = url("slow.mp4")
         let work = Task { await service.data(for: target) }
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<2000 where calls.count("generate") == 0 { try await Task.sleep(for: .milliseconds(5)) }
         service.reset()
+        await release.release()
         // The caller still gets its picture, but another profile's cache does not.
         #expect(await work.value == picture)
         #expect(service.cached(for: target.path) == nil)

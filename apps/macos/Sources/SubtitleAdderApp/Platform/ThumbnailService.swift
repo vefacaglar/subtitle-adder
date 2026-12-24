@@ -135,7 +135,9 @@ final class ThumbnailService: Sendable {
                 return (flight.id, flight.task)
             }
             let id = UUID()
-            let task = Task { await self.produce(url, key: key, id: id) }
+            // The epoch of the request, not of the task's first step: a reset can come in between.
+            let epoch = state.epoch
+            let task = Task { await self.produce(url, key: key, id: id, started: epoch) }
             state.flights[key] = Flight(id: id, task: task, waiters: 1)
             return (id, task)
         }
@@ -154,8 +156,7 @@ final class ThumbnailService: Sendable {
         }
     }
 
-    private func produce(_ url: URL, key: String, id: UUID) async -> Data? {
-        let started = state.withLock { $0.epoch }
+    private func produce(_ url: URL, key: String, id: UUID, started: Int) async -> Data? {
         let modified = Self.modificationDate(of: url)
         var picture: Data?
         var failed = false
