@@ -19,7 +19,7 @@ public class EngineProcessTests
     {
         var pidFile = Fake.TempPath("pid");
         var childFile = Fake.TempPath("child");
-        var engine = Fake.Engine($"drain\npid {pidFile}\nchild {childFile}\nsleep 30000");
+        var engine = Fake.Engine($"drain\npid {pidFile}\nchild {childFile}\nsleep 120000");
         using var cts = new CancellationTokenSource();
         var events = command switch
         {

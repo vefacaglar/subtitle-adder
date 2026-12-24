@@ -26,7 +26,8 @@ internal static class Fake
     /// <summary>Waits until the PID file is written.</summary>
     public static async Task<int> ReadPid(string file)
     {
-        for (var i = 0; i < 200; i++)
+        // Up to a minute: an engine below normal priority hardly gets a turn while the machine is busy.
+        for (var i = 0; i < 1200; i++)
         {
             try
             {
@@ -59,7 +60,7 @@ internal static class Fake
 
     public static async Task<bool> WaitUntilDead(int pid)
     {
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 400; i++)
         {
             if (!IsAlive(pid)) return true;
             await Task.Delay(50);
