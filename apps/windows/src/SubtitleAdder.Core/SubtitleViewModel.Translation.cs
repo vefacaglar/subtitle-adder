@@ -416,7 +416,8 @@ public sealed partial class SubtitleViewModel
                 SetSessionAsyncTranslating(jobVideo, true, initFrac);
             }).ConfigureAwait(false);
 
-            await foreach (var engineEvent in engine.Translate(contextualRequest, target, source, model, token).ConfigureAwait(false))
+            var events = StartedOffTheUiThread(engine.Translate(contextualRequest, target, source, model, token), token);
+            await foreach (var engineEvent in events.ConfigureAwait(false))
             {
                 if (token.IsCancellationRequested) return;
                 if (engineEvent is EngineEvent.Stage stage && stage.Kind == EngineStage.Translating && stage.Fraction is { } f)
@@ -477,6 +478,26 @@ public sealed partial class SubtitleViewModel
         finally
         {
             _translationExecutionGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Enumerates an engine stream whose first step, which resolves and starts the engine, runs on the thread pool: that can
+    /// take hundreds of milliseconds, and the caller may be on the UI thread.
+    /// </summary>
+    private static async IAsyncEnumerable<EngineEvent> StartedOffTheUiThread(
+        IAsyncEnumerable<EngineEvent> stream,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+    {
+        var events = stream.GetAsyncEnumerator(token);
+        await using (events.ConfigureAwait(false))
+        {
+            var any = await Task.Run(() => events.MoveNextAsync().AsTask(), CancellationToken.None).ConfigureAwait(false);
+            while (any)
+            {
+                yield return events.Current;
+                any = await events.MoveNextAsync().ConfigureAwait(false);
+            }
         }
     }
 

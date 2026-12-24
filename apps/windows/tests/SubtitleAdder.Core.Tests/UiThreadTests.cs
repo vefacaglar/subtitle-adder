@@ -204,4 +204,77 @@ public class UiThreadTests
         });
         Assert.Empty(violations!);
     }
+
+    /// <summary>Notes on which thread each stream takes its first step: the real client starts the engine there.</summary>
+    private sealed class StartThreadEngine : IEngineClient
+    {
+        public ConcurrentQueue<(string Command, int Thread)> Starts { get; } = new();
+
+        public async IAsyncEnumerable<EngineEvent> ExtractAudio(
+            string video, string outDir, int? audioTrack,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Starts.Enqueue(("extract-audio", Environment.CurrentManagedThreadId));
+            await Task.Yield();
+            yield return new EngineEvent.Stage(EngineStage.ExtractingAudio, 1);
+        }
+
+        public async IAsyncEnumerable<EngineEvent> Transcribe(
+            string video, string outDir, TranscribeOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Starts.Enqueue(("transcribe", Environment.CurrentManagedThreadId));
+            Sentence[] lines = [.. Enumerable.Range(1, 14).Select(i => new Sentence(i, i * 2, i * 2 + 1, $"English sentence {i}."))];
+            await Task.Yield();
+            yield return new EngineEvent.Partial("en", lines);
+            yield return Core.Tests.Make.Result("en", "", lines);
+        }
+
+        public async IAsyncEnumerable<EngineEvent> Translate(
+            IReadOnlyList<Sentence> sentences, string to, string? from = null, string model = "madlad-3b",
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Starts.Enqueue(("translate", Environment.CurrentManagedThreadId));
+            await Task.Yield();
+            yield return new EngineEvent.Translation(to, [.. sentences.Select(s => s with { Text = $"Çeviri {s.Id}" })]);
+        }
+
+        public Task<string> RenderAsync(IReadOnlyList<Sentence> sentences, SubtitleFormat format, CancellationToken cancellationToken = default) =>
+            Task.FromResult("text");
+
+        public Task<IReadOnlyList<EngineModel>> ModelsAsync(CancellationToken cancellationToken = default) => Task.FromResult(ModelCatalog.FallbackModels);
+
+        public Task<int> DeleteModelAsync(string id, CancellationToken cancellationToken = default) => Task.FromResult(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABatchRunNeverStartsTheEngineOnTheUiThread(bool translatesInTheBackground)
+    {
+        var previous = (ExternalLlmState.Shared.Enabled, ExternalLlmState.Shared.Url, ExternalLlmState.Shared.Model);
+        using var ui = new UiThread();
+        var engine = new StartThreadEngine();
+        try
+        {
+            await ui.Run(async () =>
+            {
+                using var vm = new SubtitleViewModel(new ModelCatalog(engine), new InMemorySettingsStore(), new SynchronizationContextDispatcher());
+                vm.OfflineMode = false;
+                vm.TranslationTarget = "tr";
+                vm.ExternalLlmEnabled = translatesInTheBackground;
+                vm.ExternalLlmUrl = "http://translation.test/v1";
+                vm.ExternalLlmAsync = translatesInTheBackground;
+                vm.AddToPlaylist(["one.mp4", "two.mp4"], "en");
+                await vm.RunPlaylistAsync();
+                Assert.All(vm.Playlist, item => Assert.Equal(PlaylistItemState.Completed, item.State));
+            });
+        }
+        finally
+        {
+            (ExternalLlmState.Shared.Enabled, ExternalLlmState.Shared.Url, ExternalLlmState.Shared.Model) = previous;
+        }
+        Assert.Equal(["extract-audio", "transcribe", "translate"], engine.Starts.Select(s => s.Command).Distinct().Order());
+        Assert.DoesNotContain(ui.ThreadId, engine.Starts.Select(s => s.Thread));
+    }
 }

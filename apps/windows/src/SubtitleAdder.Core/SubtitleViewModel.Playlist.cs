@@ -574,7 +574,8 @@ public sealed partial class SubtitleViewModel
             if (!shouldRun) return;
 
             var sawEvents = false;
-            await foreach (var engineEvent in engine.ExtractAudio(videoPath, outDir, audioTrack, token).ConfigureAwait(false))
+            var events = StartedOffTheUiThread(engine.ExtractAudio(videoPath, outDir, audioTrack, token), token);
+            await foreach (var engineEvent in events.ConfigureAwait(false))
             {
                 sawEvents = true;
                 switch (engineEvent)
@@ -702,7 +703,8 @@ public sealed partial class SubtitleViewModel
             if (remaining.Count > 0)
             {
                 var contextualRequest = WithTranslationContext(sentences, remaining);
-                await foreach (var engineEvent in engine.Translate(contextualRequest, target, source, model, token).ConfigureAwait(false))
+                var events = StartedOffTheUiThread(engine.Translate(contextualRequest, target, source, model, token), token);
+                await foreach (var engineEvent in events.ConfigureAwait(false))
                 {
                     switch (engineEvent)
                     {
