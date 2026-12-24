@@ -248,6 +248,12 @@ public sealed partial class TranslationProviderManager : ObservableObject
 
     public string FilePath { get; }
 
+    /// <summary>
+    /// Where a change made in another window is taken over; the app sets it to its UI dispatcher at startup. The engine
+    /// settings and what the UI shows then change in one step.
+    /// </summary>
+    public IUiDispatcher Dispatcher { get; set; } = ImmediateDispatcher.Instance;
+
     public event EventHandler? Changed;
 
     public IReadOnlyList<TranslationProviderProfile> Providers
@@ -1315,6 +1321,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         return provider with { ApiKey = moved.ApiKey, KeyStatus = moved.KeyStatus, KeyBaseUrl = moved.KeyBaseUrl };
     }
 
+    /// <summary>Another window changed the providers. This arrives on the thread that reads the pipe between the windows.</summary>
     private void OnBrokerEvent(StateSyncEvent evt)
     {
         if (string.Equals(evt.SenderInstanceId, _instanceId, StringComparison.Ordinal) ||
@@ -1322,8 +1329,11 @@ public sealed partial class TranslationProviderManager : ObservableObject
         {
             return;
         }
-        LoadFromDisk();
-        SyncToEngineState();
-        NotifyStateChanged(publishToBroker: false);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            LoadFromDisk();
+            SyncToEngineState();
+            NotifyStateChanged(publishToBroker: false);
+        });
     }
 }

@@ -110,6 +110,65 @@ public class UiThreadTests
         Assert.Empty(violations!);
     }
 
+    /// <summary>
+    /// The event arrives on a background thread. Until the UI thread takes it over, this window keeps the old provider for
+    /// the engine as well as in the toolbar; then both change in one step.
+    /// </summary>
+    [Fact]
+    public async Task AProviderChangedInAnotherWindowIsTakenOverOnTheUiThread()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"subtitle-adder-windows-{Guid.NewGuid():N}")).FullName;
+        try
+        {
+            using var ui = new UiThread();
+            using var uiIsFree = new ManualResetEventSlim();
+            var path = Path.Combine(folder, "translation-providers.json");
+            var other = new TranslationProviderManager(path);
+            TranslationProviderManager manager = null!;
+            SubtitleViewModel vm = null!;
+            var threads = new ConcurrentQueue<int>();
+            var takenOver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await ui.Run(() =>
+            {
+                (vm, _, _) = Make(ui);
+                manager = new TranslationProviderManager(path) { Dispatcher = new SynchronizationContextDispatcher() };
+                manager.PropertyChanged += (_, _) =>
+                {
+                    threads.Enqueue(Environment.CurrentManagedThreadId);
+                    manager.ApplyToViewModel(vm);
+                };
+                manager.Changed += (_, _) => takenOver.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+            var busy = ui.Run(() =>
+            {
+                uiIsFree.Wait(TimeSpan.FromSeconds(30));
+                return Task.CompletedTask;
+            });
+            var added = other.AddProvider("groq", apiKey: "gsk-window-1");
+            Assert.Null(manager.ActiveProviderId);
+            Assert.Null(vm.ActiveProviderName);
+            uiIsFree.Set();
+            await busy;
+            await takenOver.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Equal(added.Id, manager.ActiveProviderId);
+            Assert.Equal("Groq", vm.ActiveProviderName);
+            Assert.All(threads, thread => Assert.Equal(ui.ThreadId, thread));
+            await ui.Run(() =>
+            {
+                vm.Dispose();
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            ExternalLlmState.Shared.Set(enabled: false, url: "", model: "", apiKey: "");
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task CancelAndStaleJobsNotifyOnTheUiThread()
     {

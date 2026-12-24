@@ -100,6 +100,8 @@ public partial class App : Application
         Catalog = ModelCatalog.Default();
         ViewModel = new SubtitleViewModel(Catalog, Settings, ui);
         Providers = TranslationProviderManager.Shared;
+        // A change made in another window arrives on a background thread; settings and toolbar take it over together.
+        Providers.Dispatcher = ui;
         Providers.EnsureMigratedFromViewModel(ViewModel);
         Providers.PropertyChanged += (_, _) => Providers.ApplyToViewModel(ViewModel);
         if (ViewModel.IsExternalLlmActive)
