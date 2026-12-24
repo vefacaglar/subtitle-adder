@@ -138,6 +138,8 @@ struct ContentView: View {
         let audio = url.flatMap { vm.audioChoice(for: $0) }
         player.load(url, autoPlay: vm.autoPlayVideo || forcePlay, audio: audio)
         vm.showTracks(of: url)
+        // Loading reset it, and a video that is already listed (another window) changes nothing that would set it.
+        player.suppressesNativeSubtitles = vm.media.tracks.map { !$0.subtitles.isEmpty } ?? false
         forcePlay = false
         platform.playerVideoChanged(to: url, countsAsOpen: true)
     }
@@ -154,10 +156,10 @@ struct ContentView: View {
         )
         chrome.onShortcut = { shortcut, isRepeat in actions.perform(shortcut, isRepeat: isRepeat) }
         chrome.isPanelHidden = { vm.hideSubtitlePanel }
-        player.onNativeAudioSelected = { vm.playerChoseAudio(position: $0) }
+        player.onNativeAudioSelected = { vm.playerChoseAudio(position: $0, count: $1) }
         player.onNativeSubtitleSelected = { vm.playerChoseSubtitle(position: $0, count: $1) }
         player.onAudioTrackFailed = { vm.audioTrackFailed($0, keeping: $1) }
-        player.onPlayingAudio = { vm.playerPlaysAudio(position: $1, of: $0) }
+        player.onPlayingAudio = { vm.playerPlaysAudio(position: $1, count: $2, of: $0) }
         // The window closing or becoming key matters to the platform, whichever way SwiftUI tears the view down.
         chrome.onClose = { detachWindow() }
         chrome.onBecomeKey = { platform.claimPlayback(windowToken) }
@@ -298,13 +300,14 @@ struct ContentView: View {
         guard let tracks = vm.media.tracks else { return TrackMenu() }
         // The player's own track, else the choice, else what plays without one (a playback copy holds the first).
         let chosen = vm.video.flatMap { vm.audioChoice(for: $0)?.position }
+        let heard = vm.video.flatMap { vm.playingAudioPosition(of: $0) }
         let standard = player.playsPreview ? 0 : tracks.audio.firstIndex(where: \.isDefault) ?? 0
         var read: (track: Int, fraction: Double?)?
         if let current = vm.media.read, current.session === vm.foreground {
             read = (track: current.track, fraction: current.fraction)
         }
         return TrackMenu.build(
-            tracks, activeAudio: chosen ?? player.audioPosition ?? standard, reading: read,
+            tracks, activeAudio: chosen ?? heard ?? standard, reading: read,
             loaded: vm.foreground.embeddedTrack, loadedPristine: vm.foreground.isEmbeddedPristine,
             shownPictures: vm.media.pictureTrack
         )

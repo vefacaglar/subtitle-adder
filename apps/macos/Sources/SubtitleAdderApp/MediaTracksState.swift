@@ -49,8 +49,9 @@ final class MediaTracksState {
     var audioChoices: [URL: AudioChoice] = [:]
     /// The audio tracks of the videos listed in this run.
     @ObservationIgnored var knownAudio: [URL: [MediaTracks.Audio]] = [:]
-    /// The audio track (by position) the player played last, by video.
-    @ObservationIgnored var playingAudio: [URL: Int] = [:]
+    /// The audio track (by position) the player played last, by video. `count` is how many tracks the player sees,
+    /// `nil` when the position is already in the file's own numbering (a playback copy).
+    var playingAudio: [URL: (position: Int, count: Int?)] = [:]
     /// Videos whose own subtitles the user turned off; none is chosen for them again in this run.
     @ObservationIgnored var subtitlesOff: Set<URL> = []
     var read: EmbeddedRead?

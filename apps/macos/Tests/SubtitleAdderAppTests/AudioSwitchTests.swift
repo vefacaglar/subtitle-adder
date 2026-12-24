@@ -40,7 +40,7 @@ import Testing
             return try PlaybackPreview()
         })
         let told = Told()
-        player.onPlayingAudio = { _, position in told.heard.append(position) }
+        player.onPlayingAudio = { _, position, _ in told.heard.append(position) }
         player.onAudioTrackFailed = { reason, choice in
             told.reasons.append(reason)
             told.kept.append(choice)
@@ -62,5 +62,35 @@ import Testing
         try await waitUntil { !player.isSwitchingAudio }
         #expect(told.reasons == ["refused"] && told.kept == [second])
         #expect(told.heard == [0, 1])
+    }
+
+    /// A WMV on screen through its playback copy.
+    private func copyPlayer() async throws -> PlayerModel {
+        let player = PlayerModel(preparePreview: { _, _ in try PlaybackPreview() })
+        player.load(URL(filePath: "/film.wmv"))
+        try await waitUntil { !player.isPreparingPreview }
+        return player
+    }
+
+    @Test func aSwitchedCopyForgetsTheOldItemsFailure() async throws {
+        let player = try await copyPlayer()
+        player.selectAudio(AudioChoice(stream: 2, position: 1, count: 2))
+        player.reportFailure(Refused())
+        try await waitUntil { !player.isSwitchingAudio }
+        // The new copy (an empty file here) may fail on its own, but not with the old reason.
+        #expect(player.failure != .system("refused"))
+        #expect(!player.isPreparingPreview)
+    }
+
+    @Test func aPickInTheSystemMenuDropsTheSwitchUnderWay() async throws {
+        let player = try await copyPlayer()
+        let told = Told()
+        player.onPlayingAudio = { _, position, _ in told.heard.append(position) }
+        player.selectAudio(AudioChoice(stream: 2, position: 1, count: 3))
+        #expect(player.isSwitchingAudio)
+        player.nativeAudioPicked(position: 2, count: 3)
+        #expect(!player.isSwitchingAudio)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(told.heard == [2])
     }
 }

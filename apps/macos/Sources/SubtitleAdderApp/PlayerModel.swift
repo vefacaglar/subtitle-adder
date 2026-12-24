@@ -31,10 +31,13 @@ final class PlayerModel {
 
     /// Position, among the file's audio tracks, of the one the player itself plays; `nil` while unknown.
     private(set) var audioPosition: Int? {
-        didSet { if let audioPosition { reportPlayingAudio(audioPosition) } }
+        didSet { if let audioPosition { reportPlayingAudio(audioPosition, of: audioCount) } }
     }
-    /// Which audio track (by position) of which file is heard; told as soon as it is known.
-    @ObservationIgnored var onPlayingAudio: (@MainActor (URL, Int) -> Void)?
+    /// How many audio tracks the player sees; set before `audioPosition`.
+    @ObservationIgnored private var audioCount: Int?
+    /// Which audio track (by position) of which file is heard; told as soon as it is known, with the number of tracks
+    /// the player sees (`nil` for a playback copy, whose position is the file's own).
+    @ObservationIgnored var onPlayingAudio: (@MainActor (URL, Int, Int?) -> Void)?
     /// The choice that is really playing; `nil` for the file's own pick. A failed switch falls back to it.
     @ObservationIgnored private var playingChoice: AudioChoice?
     @ObservationIgnored private var switchTask: Task<Void, Never>?
@@ -48,8 +51,8 @@ final class PlayerModel {
     @ObservationIgnored var suppressesNativeSubtitles = false {
         didSet { deselectNativeSubtitles() }
     }
-    /// AVKit's own menu picked an audio track (its position).
-    @ObservationIgnored var onNativeAudioSelected: (@MainActor (Int) -> Void)?
+    /// AVKit's own menu picked an audio track: its position and how many it offers.
+    @ObservationIgnored var onNativeAudioSelected: (@MainActor (Int, Int) -> Void)?
     /// AVKit's own menu picked a subtitle: its position and how many it offers.
     @ObservationIgnored var onNativeSubtitleSelected: (@MainActor (Int, Int) -> Void)?
     /// Another audio track could not be played; the previous choice (returned here) is still on.
@@ -179,6 +182,7 @@ final class PlayerModel {
         loadedSource = pendingPreviewSource
         audioChoice = audio
         audioPosition = nil
+        audioCount = nil
         playsPreview = false
         isSwitchingAudio = false
         suppressesNativeSubtitles = false
@@ -322,13 +326,14 @@ final class PlayerModel {
     private func applyAudioChoice() {
         guard groupsLoaded, !playsPreview, let item = player.currentItem else { return }
         guard let choice = audioChoice else {
-            audioPosition = heardPosition(of: item)
+            noteHeardTrack(of: item)
             return
         }
         if let audibleGroup, audibleGroup.options.count == choice.count,
            audibleGroup.options.indices.contains(choice.position) {
             // Set first: the selection notification of our own change must not report back.
             playingChoice = choice
+            audioCount = choice.count
             audioPosition = choice.position
             item.select(audibleGroup.options[choice.position], in: audibleGroup)
             return
@@ -339,6 +344,7 @@ final class PlayerModel {
         if tracks.count == choice.count {
             for (position, track) in tracks.enumerated() { track.isEnabled = position == choice.position }
             playingChoice = choice
+            audioCount = choice.count
             audioPosition = choice.position
         } else {
             rebuildPreview()
@@ -346,20 +352,27 @@ final class PlayerModel {
     }
 
     /// The selected option of the audio group, else the first enabled audio track of an item that is ready.
-    private func heardPosition(of item: AVPlayerItem) -> Int? {
-        if let position = selectedPosition(in: audibleGroup, of: item) { return position }
-        guard item.status == .readyToPlay else { return nil }
-        return item.tracks.filter { $0.assetTrack?.mediaType == .audio }.firstIndex { $0.isEnabled }
+    private func noteHeardTrack(of item: AVPlayerItem) {
+        if let audibleGroup, let position = selectedPosition(in: audibleGroup, of: item) {
+            audioCount = audibleGroup.options.count
+            audioPosition = position
+        } else if item.status == .readyToPlay {
+            let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+            if let position = tracks.firstIndex(where: { $0.isEnabled }) {
+                audioCount = tracks.count
+                audioPosition = position
+            }
+        }
     }
 
     /// A playback copy is about to play: it holds the chosen track, else the file's first.
     private func playsCopy(of choice: AudioChoice?) {
         playingChoice = choice
-        reportPlayingAudio(choice?.position ?? 0)
+        reportPlayingAudio(choice?.position ?? 0, of: nil)
     }
 
-    private func reportPlayingAudio(_ position: Int) {
-        if let loadedSource { onPlayingAudio?(loadedSource, position) }
+    private func reportPlayingAudio(_ position: Int, of count: Int?) {
+        if let loadedSource { onPlayingAudio?(loadedSource, position, count) }
     }
 
     /// The switch can't be made: what was playing goes on and is the choice again.
@@ -387,7 +400,11 @@ final class PlayerModel {
                 let copy = try await preparePreview(source, choice?.stream)
                 guard let self, !Task.isCancelled, generation == switchGeneration else { return }
                 isSwitchingAudio = false
-                pendingPreviewPosition = currentTime
+                // The old item may have failed meanwhile and started a copy of its own, which this one replaces.
+                pendingPreviewPosition = isPreparingPreview ? pendingPreviewPosition ?? currentTime : currentTime
+                isPreparingPreview = false
+                failure = nil
+                failureReported = false
                 autoPlayWhenReady = autoPlayWhenReady || player.timeControlStatus != .paused
                 loadTask?.cancel()
                 stopObservingItem()
@@ -416,18 +433,28 @@ final class PlayerModel {
     /// The selection changed, by us or through AVKit's own menu; the app follows what was picked there.
     private func mediaSelectionChanged() {
         guard groupsLoaded, let item = player.currentItem else { return }
-        if !playsPreview, let position = selectedPosition(in: audibleGroup, of: item), position != audioPosition {
-            audioPosition = position
-            // AVKit's pick is what plays now; a later choice in the app's menu is applied again.
-            audioChoice = nil
-            playingChoice = nil
-            onNativeAudioSelected?(position)
+        if !playsPreview, let audibleGroup, let position = selectedPosition(in: audibleGroup, of: item),
+           position != audioPosition {
+            nativeAudioPicked(position: position, count: audibleGroup.options.count)
         }
         if suppressesNativeSubtitles, let legibleGroup,
            let position = selectedPosition(in: legibleGroup, of: item) {
             item.select(nil, in: legibleGroup)
             onNativeSubtitleSelected?(position, legibleGroup.options.count)
         }
+    }
+
+    /// AVKit's own menu picked an audio track: it is what plays now, so a switch under way is dropped, and a later
+    /// choice in the app's menu is applied again.
+    func nativeAudioPicked(position: Int, count: Int) {
+        switchTask?.cancel()
+        switchGeneration += 1
+        isSwitchingAudio = false
+        audioChoice = nil
+        playingChoice = nil
+        audioCount = count
+        audioPosition = position
+        onNativeAudioSelected?(position, count)
     }
 
     /// Records that playback of the item loaded as `generation` failed; a stale generation is ignored. A missing error
@@ -498,7 +525,7 @@ final class PlayerModel {
         guard generation == loadGeneration, failure == nil else { return }
         applyAudioChoice()
         // Without an audio group the track heard is only known now.
-        if !playsPreview, audioChoice == nil, let item = player.currentItem { audioPosition = heardPosition(of: item) }
+        if !playsPreview, audioChoice == nil, let item = player.currentItem { noteHeardTrack(of: item) }
         if let position = pendingPreviewPosition {
             pendingPreviewPosition = nil
             if position > 0 { seek(to: position) }
