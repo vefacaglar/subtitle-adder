@@ -71,17 +71,17 @@ internal sealed class TrackEngine : IEngineClient
     public Task<int> DeleteModelAsync(string id, CancellationToken cancellationToken = default) => Jobs.DeleteModelAsync(id, cancellationToken);
 }
 
-/// <summary>Subtitle and audio tracks inside the opened video, from the menu to the line list.</summary>
-public sealed class TrackFlowTests : IDisposable
+/// <summary>A view model on a folder of its own whose engine lists and reads the tracks the test wants.</summary>
+public abstract class TrackTestBase : IDisposable
 {
-    private readonly string _folder = Directory.CreateTempSubdirectory("track-flow-").FullName;
-    private readonly LanguageScope _language = new(UILanguage.Tr);
-    private readonly TrackEngine _engine = new();
-    private readonly InMemorySettingsStore _settings = new();
-    private readonly SubtitleViewModel _vm;
-    private readonly List<LocalizedMessage> _failures = [];
+    private protected readonly string _folder = Directory.CreateTempSubdirectory("track-flow-").FullName;
+    private protected readonly LanguageScope _language = new(UILanguage.Tr);
+    private protected readonly TrackEngine _engine = new();
+    private protected readonly InMemorySettingsStore _settings = new();
+    private protected readonly SubtitleViewModel _vm;
+    private protected readonly List<LocalizedMessage> _failures = [];
 
-    public TrackFlowTests()
+    protected TrackTestBase()
     {
         _settings.SetBool(SubtitleViewModel.OfflineModeDefaultsKey, false);
         _vm = new SubtitleViewModel(new ModelCatalog(_engine), _settings);
@@ -96,28 +96,28 @@ public sealed class TrackFlowTests : IDisposable
         Directory.Delete(_folder, recursive: true);
     }
 
-    private static Sentence Line(int id, string text) => new(id, id, id + 0.5, text);
+    private protected static Sentence Line(int id, string text) => new(id, id, id + 0.5, text);
 
-    private string Video(string name, params SubtitleTrackInfo[] subtitles) => Video(name, [Audio(1)], subtitles);
+    private protected string Video(string name, params SubtitleTrackInfo[] subtitles) => Video(name, [Audio(1)], subtitles);
 
-    private string Video(string name, AudioTrackInfo[] audio, params SubtitleTrackInfo[] subtitles)
+    private protected string Video(string name, AudioTrackInfo[] audio, params SubtitleTrackInfo[] subtitles)
     {
         var path = Path.Combine(_folder, name);
         _engine.Media[path] = new MediaTracks(audio, subtitles);
         return path;
     }
 
-    private async Task<TrackEngine.Read> NextRead(int count = 1)
+    private protected async Task<TrackEngine.Read> NextRead(int count = 1)
     {
         await Make.Eventually(() => { lock (_engine.Reads) return _engine.Reads.Count >= count; }, $"read {count}");
         return _engine.Reads[count - 1];
     }
 
-    private async Task HasLines(params string[] texts) =>
+    private protected async Task HasLines(params string[] texts) =>
         await Make.Eventually(() => _vm.Sentences.Select(s => s.Text).SequenceEqual(texts), $"lines {string.Join(", ", texts)}");
 
     /// <summary>Opens a video whose Turkish track (stream 3) was read to the end by itself.</summary>
-    private async Task<string> OpenWithTrack(string name = "a.mkv", params SubtitleTrackInfo[] others)
+    private protected async Task<string> OpenWithTrack(string name = "a.mkv", params SubtitleTrackInfo[] others)
     {
         var video = Video(name, [Text(3, "tr"), .. others]);
         var reads = _engine.Reads.Count;
@@ -128,6 +128,18 @@ public sealed class TrackFlowTests : IDisposable
         return video;
     }
 
+    /// <summary>Chooses a track by hand and returns its read.</summary>
+    private protected async Task<TrackEngine.Read> ReadOf(int track)
+    {
+        var count = _engine.Reads.Count;
+        _vm.ChooseTrack(new TrackChoice.Subtitle(track));
+        return await NextRead(count + 1);
+    }
+}
+
+/// <summary>Subtitle and audio tracks inside the opened video, from the menu to the line list.</summary>
+public sealed class TrackFlowTests : TrackTestBase
+{
     [Fact]
     public async Task AVideosOwnSubtitlesFillTheEmptyListAsTheyAreRead()
     {
@@ -358,14 +370,6 @@ public sealed class TrackFlowTests : IDisposable
         Assert.Empty(_engine.Jobs.TranslateCalls);
         Assert.Empty(Directory.GetFiles(_folder));
         Assert.Contains("yalnızca bir kısmı yüklendi", _vm.StatusText);
-    }
-
-    /// <summary>Chooses a track by hand and returns its read.</summary>
-    private async Task<TrackEngine.Read> ReadOf(int track)
-    {
-        var count = _engine.Reads.Count;
-        _vm.ChooseTrack(new TrackChoice.Subtitle(track));
-        return await NextRead(count + 1);
     }
 
     [Fact]

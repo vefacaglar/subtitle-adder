@@ -10,7 +10,7 @@ namespace SubtitleAdder.Core;
 /// are read; otherwise the complete track replaces them at the end, as one undo step, unless they changed meanwhile. Lines
 /// read from the video are not the user's work until they are edited, translated or saved
 /// (<see cref="IsUntouchedTrack"/>): a batch run ignores them, "Off" and another track clear them, and a subtitle file next
-/// to the video wins over them.
+/// to the video wins over them. While a job works on them nothing clears or replaces them (<see cref="AreLinesLocked"/>).
 /// </para>
 /// <para>A picture subtitle track is only shown over the video; nothing of it reaches the list or a file.</para>
 /// </summary>
@@ -33,7 +33,17 @@ public sealed partial class SubtitleViewModel
         string? LoadedSubtitlePath,
         string? SavedSubtitleName,
         ExportLanguage ExportLanguage,
-        TrackLines? Track);
+        TrackLines? Track,
+        IReadOnlyList<Sentence>? StoppedTranscript = null)
+    {
+        /// <summary>No lines, as for a video that was just opened.</summary>
+        public static LinesState None { get; } = new(
+            [], new Dictionary<Guid, TranslationEntry>(), null, null, null, null, ExportLanguage.Original, null);
+
+        public static LinesState OfFile(string path, IReadOnlyList<Sentence> lines) => None with { Sentences = [.. lines], LoadedSubtitlePath = path };
+
+        public JobStatus Status => Sentences.Count == 0 && Translations.Count == 0 ? JobStatus.IdleStatus : JobStatus.FinishedStatus;
+    }
 
     /// <summary>The text track being read; at most one.</summary>
     private sealed class TextRead
@@ -115,8 +125,36 @@ public sealed partial class SubtitleViewModel
         PartlyLoaded = ForegroundHoldsHalfTrack,
     });
 
-    /// <summary>A job or a batch run works on the opened video's lines: no track can take their place.</summary>
-    private bool AreLinesLocked => _status is JobStatus.Working || _isAsyncTranslating || IsInRunningBatch(_video);
+    /// <summary>A job or a batch run works on the opened video's lines: they are neither cleared nor replaced as a whole.</summary>
+    private bool AreLinesLocked => AreLinesLockedIn(_video);
+
+    /// <summary>The same for any video, opened or in the background.</summary>
+    private bool AreLinesLockedIn(string? video) => HasJob(video) || IsInRunningBatch(video);
+
+    /// <summary>
+    /// A job of <paramref name="video"/> runs or waits for its turn. It does so until its result is saved, which is later than
+    /// the status says.
+    /// </summary>
+    private bool HasJob(string? video)
+    {
+        var (status, translating) = IsForegroundVideo(video)
+            ? (_status, _isAsyncTranslating)
+            : (GetOrCreateSession(video).Status, GetOrCreateSession(video).IsAsyncTranslating);
+        return status is JobStatus.Working || translating
+            || (_isJobRunning && IsSamePath(_activeJobVideo, video))
+            || _queuedVideoJobs.Any(job => IsSamePath(job.VideoPath, video));
+    }
+
+    private bool _knownLock;
+
+    /// <summary>Raises what depends on <see cref="AreLinesLocked"/> when it is not what it was: the track menu, undo and redo.</summary>
+    private void NoteLock()
+    {
+        if (_isRestoringSession || _knownLock == AreLinesLocked) return;
+        _knownLock = !_knownLock;
+        RaiseTracks();
+        RaiseUndoState();
+    }
 
     /// <summary>A track is being read out of the video.</summary>
     public bool IsReadingTrack => _textRead is not null || _pictureTrack is { IsReading: true };
@@ -204,7 +242,7 @@ public sealed partial class SubtitleViewModel
                 if (_video is { } off) _ownSubtitlesOff.Add(off);
                 HidePictures();
                 CancelTextRead();
-                if (ForegroundIsUntouchedTrack) ClearTrackLines(_video);
+                ClearUntouchedTrack(_video);
                 RaiseTracks();
                 break;
         }
@@ -224,9 +262,10 @@ public sealed partial class SubtitleViewModel
                     shown.Automatic = false;
                     return;
                 }
-                // Like any other choice of a subtitle track, it replaces the one before; the user's own lines stay.
+                // Like any other choice of a subtitle track, it replaces the one before; the user's own lines stay, and so do
+                // lines a job works on.
                 CancelTextRead();
-                if (ForegroundIsUntouchedTrack) ClearTrackLines(_video);
+                ClearUntouchedTrack(_video);
                 ShowPictures(track.Index, automatic: false);
                 break;
             case SubtitleTrackKind.Text when !AreLinesLocked:
@@ -252,7 +291,7 @@ public sealed partial class SubtitleViewModel
         _tracksCancellation = null;
         CancelTextRead();
         // The video starts empty, and is read again, when it opens again.
-        DropHalfTrack();
+        DropHalfTrack(_video);
         HidePictures();
         _tracks = MediaTracks.Empty;
         _playingAudio = null;
@@ -327,12 +366,24 @@ public sealed partial class SubtitleViewModel
 
     private bool ForegroundHoldsHalfTrack => _textRead is null && HoldsHalfTrack(GetOrCreateSession(_video));
 
+    /// <summary>
+    /// The session's lines are what a transcription left behind that was stopped or failed on the way, edited or not: they
+    /// end where it ended.
+    /// </summary>
+    private static bool HoldsStoppedTranscript(VideoSessionState session) => session.StoppedTranscript is not null && session.Sentences.Count > 0;
+
+    /// <summary>The session's lines are only a part of the subtitles: they must not be saved or passed on as all of them unasked.</summary>
+    private static bool HoldsOnlyAPart(VideoSessionState session) => HoldsHalfTrack(session) || HoldsStoppedTranscript(session);
+
     /// <summary>The session holds lines of a track that nobody edited, translated or saved.</summary>
     internal static bool IsUntouchedTrack(VideoSessionState session) =>
         session.TrackLines is { } lines && ReferenceEquals(session.Sentences, lines.Lines)
         && session.Translations.Count == 0 && session.SavedSubtitleName is null;
 
     private bool ForegroundIsUntouchedTrack => IsUntouchedTrack(GetOrCreateSession(_video)) && !HasTypedDraft;
+
+    private bool IsUntouchedTrackOf(string? video) =>
+        IsForegroundVideo(video) ? ForegroundIsUntouchedTrack : IsUntouchedTrack(GetOrCreateSession(video));
 
     /// <summary>Text is being typed into a line.</summary>
     private bool HasTypedDraft =>
@@ -349,35 +400,36 @@ public sealed partial class SubtitleViewModel
 
     private static bool IsSamePath(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Takes lines of a track nobody changed out of a session, as if nothing had been loaded.</summary>
-    private void ClearTrackLines(string? video)
+    /// <summary>
+    /// Takes lines of a track nobody changed out of a session, as if nothing had been loaded. Not while a job works on them:
+    /// its results would have no lines to go to, and what it saves would be empty.
+    /// </summary>
+    private void ClearUntouchedTrack(string? video)
     {
-        var session = GetOrCreateSession(video);
-        session.TrackLines = null;
-        session.Sentences = [];
-        session.Status = JobStatus.IdleStatus;
-        if (!IsForegroundVideo(video)) return;
-        Selection = null;
-        Draft = null;
-        UndoStack.Clear();
-        Sentences = [];
-        Status = JobStatus.IdleStatus;
+        if (!AreLinesLockedIn(video) && IsUntouchedTrackOf(video)) ClearLines(video, K("Altyazı Parçasını Kapat"));
     }
 
     /// <summary>
-    /// No read will complete the track the list holds: untouched lines of a track that stopped early go, so the list never
+    /// Empties a session. For the opened video that is a step of its own to undo when undo could still bring something back:
+    /// the transcription a track had replaced, for example.
+    /// </summary>
+    private void ClearLines(string? video, string actionKey) => PutLines(video, LinesState.None, actionKey);
+
+    /// <summary>
+    /// No read will complete the track the session holds: untouched lines of a track that stopped early go, so the list never
     /// shows half a track as if it were all of it.
     /// </summary>
-    private void DropHalfTrack()
+    private void DropHalfTrack(string? video)
     {
-        if (ForegroundIsUntouchedTrack && ForegroundTrackLines is { Complete: false }) ClearTrackLines(_video);
+        if (GetOrCreateSession(video).TrackLines is { Complete: false }) ClearUntouchedTrack(video);
     }
 
     /// <summary>
-    /// A batch run gets to <paramref name="video"/>: lines of a track nobody changed are no lines to it, so it transcribes
-    /// the video. Text being typed into them is committed first; then they are the user's.
+    /// A batch run gets to <paramref name="video"/>: lines of a track nobody changed are no lines to it, and neither is what a
+    /// stopped transcription left behind, so it transcribes the video. Text being typed into them is committed first; then
+    /// they are the user's.
     /// </summary>
-    private void DropTrackLinesForBatch(string video)
+    private void DropLinesForBatch(string video)
     {
         if (IsForegroundVideo(video))
         {
@@ -386,15 +438,13 @@ public sealed partial class SubtitleViewModel
             _autoTrackPending = false;
         }
         var session = GetOrCreateSession(video);
-        if (IsUntouchedTrack(session) && session.Status is not JobStatus.Working) ClearTrackLines(video);
+        // Not AreLinesLockedIn: what works on the video is the run itself.
+        if (!HasJob(video))
+        {
+            if (IsUntouchedTrack(session)) ClearLines(video, K("Altyazı Parçasını Kapat"));
+            else if (HoldsStoppedTranscript(session) && ReferenceEquals(session.Sentences, session.StoppedTranscript)) ClearLines(video, K("Altyazı Üret"));
+        }
         RaiseTracks();
-    }
-
-    /// <summary>New lines take the place of the session's (a job, a subtitle file): they are not a track's any more.</summary>
-    private void ForgetTrackLines(string? video)
-    {
-        GetOrCreateSession(video).TrackLines = null;
-        if (IsForegroundVideo(video)) CancelTextRead();
     }
 
     // MARK: - Reading a text track
@@ -409,8 +459,7 @@ public sealed partial class SubtitleViewModel
         }
         CancelTextRead();
         // Only over nothing at all or another untouched track. An empty list the user emptied is not nothing: undo fills it.
-        var progressive = !addsRest
-            && ((_sentences.Count == 0 && _translations.Count == 0 && !UndoStack.CanUndo) || ForegroundIsUntouchedTrack);
+        var progressive = !addsRest && !WouldLoseLines;
         var read = new TextRead
         {
             Video = video, Track = track, Automatic = automatic, Progressive = progressive, AddsRest = addsRest,
@@ -534,7 +583,7 @@ public sealed partial class SubtitleViewModel
     {
         if (lines.Count == 0)
         {
-            DropHalfTrack();
+            DropHalfTrack(_video);
             if (!read.Automatic) TrackFailed?.Invoke(TrackMessages.NoLines);
         }
         else if (read.Progressive)
@@ -560,7 +609,7 @@ public sealed partial class SubtitleViewModel
     {
         // What the user asked for stays as far as it was read, and they are told; what nobody asked for goes silently, as
         // does what is left of the track this one was to replace.
-        if (read.Automatic || !read.Applied) DropHalfTrack();
+        if (read.Automatic || !read.Applied) DropHalfTrack(_video);
         if (!read.Automatic) TrackFailed?.Invoke(read.Applied ? TrackMessages.ReadFailedPartWay(failure) : TrackMessages.ReadFailed(failure));
     }
 
@@ -577,7 +626,7 @@ public sealed partial class SubtitleViewModel
 
     private LinesState CurrentLines => new(
         _sentences, _translations, _translationLanguage, _detectedLanguage, _loadedSubtitlePath, _savedSubtitleName, _exportLanguage,
-        ForegroundTrackLines);
+        ForegroundTrackLines, GetOrCreateSession(_video).StoppedTranscript);
 
     /// <summary>
     /// Replaces the opened video's lines. The choice of what to show over the video is left alone (without translations the
@@ -589,8 +638,10 @@ public sealed partial class SubtitleViewModel
         Draft = null;
         _loadedSubtitlePath = lines.LoadedSubtitlePath;
         _savedSubtitleName = lines.SavedSubtitleName;
-        // First the mark, so that whoever reacts to the new lines already knows where they are from.
-        GetOrCreateSession(_video).TrackLines = lines.Track;
+        // First the marks, so that whoever reacts to the new lines already knows where they are from.
+        var session = GetOrCreateSession(_video);
+        session.TrackLines = lines.Track;
+        session.StoppedTranscript = lines.StoppedTranscript;
         DetectedLanguage = lines.DetectedLanguage;
         Translations = lines.Translations;
         TranslationLanguage = lines.TranslationLanguage;
@@ -602,7 +653,7 @@ public sealed partial class SubtitleViewModel
             OnPropertyChanged(nameof(ExportLanguage));
             OnPropertyChanged(nameof(ExportsTranslation));
         }
-        Status = JobStatus.FinishedStatus;
+        Status = lines.Status;
         SaveCurrentVideoSession();
         OnPropertyChanged(nameof(TranslationSource));
         OnPropertyChanged(nameof(TranslationTargetHelp));
@@ -613,12 +664,59 @@ public sealed partial class SubtitleViewModel
         RaiseTracks();
     }
 
-    /// <summary><see cref="SetLines"/> as one undo step that brings everything back, where the lines came from included.</summary>
+    /// <summary>
+    /// <see cref="SetLines"/> as one undo step that brings everything back, where the lines came from included. Undo and redo
+    /// don't take such a step while a job works on the lines (<see cref="CanUndo"/>).
+    /// </summary>
     private void ReplaceLines(LinesState lines, string actionKey)
     {
         var previous = CurrentLines;
         SetLines(lines);
-        UndoStack.Register(actionKey, () => ReplaceLines(previous, actionKey));
+        UndoStack.Register(actionKey, () => ReplaceLines(previous, actionKey), replacesList: true);
+    }
+
+    /// <summary>
+    /// Replacing the opened video's lines without an undo step would lose something for good: lines that are not simply
+    /// what a track holds, or what undo can still bring back.
+    /// </summary>
+    private bool WouldLoseLines =>
+        UndoStack.CanUndo || ((_sentences.Count > 0 || _translations.Count > 0) && !ForegroundIsUntouchedTrack);
+
+    /// <summary>
+    /// Puts other lines in place of a video's. For the opened one that is an undo step if anything would be lost, else a fresh
+    /// start.
+    /// </summary>
+    private void PutLines(string? video, LinesState lines, string actionKey)
+    {
+        if (!IsForegroundVideo(video))
+        {
+            var session = GetOrCreateSession(video);
+            session.TrackLines = lines.Track;
+            session.StoppedTranscript = lines.StoppedTranscript;
+            session.Sentences = lines.Sentences;
+            session.Translations = new Dictionary<Guid, TranslationEntry>(lines.Translations);
+            session.TranslationLanguage = lines.TranslationLanguage;
+            session.DetectedLanguage = lines.DetectedLanguage;
+            session.LoadedSubtitlePath = lines.LoadedSubtitlePath;
+            session.SavedSubtitleName = lines.SavedSubtitleName;
+            session.ExportLanguage = lines.ExportLanguage;
+            session.Status = lines.Status;
+        }
+        else if (!WouldLoseLines)
+        {
+            SetLines(lines);
+            UndoStack.Clear();
+        }
+        else if (_sentences.Count == 0 && _translations.Count == 0 && UndoStack.UndoReplacesList)
+        {
+            // The step that emptied the list brings back what was there; another one would only bring back the empty list.
+            SetLines(lines);
+            UndoStack.DropEdits();
+        }
+        else
+        {
+            ReplaceLines(lines, actionKey);
+        }
     }
 
     /// <summary>

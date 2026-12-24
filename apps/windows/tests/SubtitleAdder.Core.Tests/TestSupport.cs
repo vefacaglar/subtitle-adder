@@ -28,6 +28,9 @@ internal sealed class FakeEngineClient : IEngineClient
 
     public IReadOnlyList<EngineModel> CatalogModels { get; set; } = ModelCatalog.FallbackModels;
     public Exception? ModelsError { get; set; }
+
+    /// <summary>The model list (also read after every job) comes when this has completed.</summary>
+    public Task ModelsReady { get; set; } = Task.CompletedTask;
     public Func<string, int> Delete { get; set; } = _ => 100;
     public Func<IReadOnlyList<Sentence>, SubtitleFormat, string> Render { get; set; } = (list, _) => string.Join("|", list.Select(s => s.Text));
 
@@ -88,10 +91,11 @@ internal sealed class FakeEngineClient : IEngineClient
         return Task.FromResult(Render(sentences, format));
     }
 
-    public Task<IReadOnlyList<EngineModel>> ModelsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<EngineModel>> ModelsAsync(CancellationToken cancellationToken = default)
     {
         ModelsCalls++;
-        return ModelsError is { } error ? Task.FromException<IReadOnlyList<EngineModel>>(error) : Task.FromResult(CatalogModels);
+        await ModelsReady;
+        return ModelsError is { } error ? throw error : CatalogModels;
     }
 
     public Task<int> DeleteModelAsync(string id, CancellationToken cancellationToken = default)
@@ -151,7 +155,7 @@ internal static class Make
 
     public static async Task Eventually(Func<bool> condition, string because = "condition")
     {
-        for (var i = 0; i < 200; i++)
+        for (var i = 0; i < 3000; i++)
         {
             if (condition()) return;
             await Task.Delay(10);

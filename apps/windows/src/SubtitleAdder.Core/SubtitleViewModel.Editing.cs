@@ -40,8 +40,14 @@ public sealed partial class SubtitleViewModel
 
     // MARK: - Undo / redo
 
-    public bool CanUndo => UndoStack.CanUndo;
-    public bool CanRedo => UndoStack.CanRedo;
+    /// <summary>
+    /// Edits can be undone at any time. A step that puts back a whole other list waits until no job works on the lines: its
+    /// results would go to lines they don't belong to.
+    /// </summary>
+    public bool CanUndo => UndoStack.CanUndo && !(UndoStack.UndoReplacesList && AreLinesLocked);
+
+    /// <inheritdoc cref="CanUndo"/>
+    public bool CanRedo => UndoStack.CanRedo && !(UndoStack.RedoReplacesList && AreLinesLocked);
 
     /// <summary>Menu title, e.g. "Satırı Sil İşlemini Geri Al" / "Undo Delete Line"; plain "Geri Al" when there is nothing.</summary>
     public string UndoTitle => UndoStack.UndoActionKey is { } key ? L("%@ İşlemini Geri Al", L(key)) : L("Geri Al");
@@ -57,13 +63,13 @@ public sealed partial class SubtitleViewModel
     public void Undo()
     {
         FinishEditing();
-        UndoStack.Undo();
+        if (CanUndo) UndoStack.Undo();
     }
 
     public void Redo()
     {
         FinishEditing();
-        UndoStack.Redo();
+        if (CanRedo) UndoStack.Redo();
     }
 
     /// <summary>Writes the line and translation drafts (when a text field loses focus or before a structural operation).</summary>

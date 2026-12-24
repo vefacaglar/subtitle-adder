@@ -5,12 +5,17 @@ namespace SubtitleAdder.Core;
 /// while redoing the undo stack; any other registration clears the redo stack. Registrations inside
 /// <see cref="BeginGroup"/> … dispose form one group; outside a group each registration is its own group.
 /// Action names are catalog keys, localized when shown.
+/// <para>
+/// A step either changes lines of the list there is, or it puts back a whole other list with everything that belongs to it
+/// (<c>replacesList</c>). The second kind stays valid whatever happened to the list since; the first does not.
+/// </para>
 /// </summary>
 public sealed class UndoStack
 {
     private sealed class Group(string actionKey)
     {
         public string ActionKey { get; set; } = actionKey;
+        public bool ReplacesList { get; set; }
         public List<Action> Actions { get; } = [];
     }
 
@@ -33,6 +38,12 @@ public sealed class UndoStack
     /// <summary>Catalog key of the action <see cref="Redo"/> would repeat, or <c>null</c>.</summary>
     public string? RedoActionKey => _redo.Count > 0 ? _redo[^1].ActionKey : null;
 
+    /// <summary><see cref="Undo"/> would put back a whole other list.</summary>
+    public bool UndoReplacesList => _undo.Count > 0 && _undo[^1].ReplacesList;
+
+    /// <summary><see cref="Redo"/> would put back a whole other list.</summary>
+    public bool RedoReplacesList => _redo.Count > 0 && _redo[^1].ReplacesList;
+
     /// <summary>Opens a group (nestable); everything registered until the returned handle is disposed undoes together.</summary>
     public IDisposable BeginGroup()
     {
@@ -41,15 +52,16 @@ public sealed class UndoStack
     }
 
     /// <summary>Records how to revert the change just made.</summary>
-    public void Register(string actionKey, Action undo)
+    public void Register(string actionKey, Action undo, bool replacesList = false)
     {
         if (_open is { } open)
         {
             open.Actions.Add(undo);
             open.ActionKey = actionKey;
+            open.ReplacesList |= replacesList;
             return;
         }
-        var group = new Group(actionKey);
+        var group = new Group(actionKey) { ReplacesList = replacesList };
         group.Actions.Add(undo);
         if (_depth > 0 && !IsUndoing && !IsRedoing)
         {
@@ -68,6 +80,19 @@ public sealed class UndoStack
         _undo.Clear();
         _redo.Clear();
         _open = null;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Something other than the user put another list in place: the steps that changed lines of the old one go. What was
+    /// there before the newest step that replaced the whole list can still be brought back.
+    /// </summary>
+    public void DropEdits()
+    {
+        var kept = _undo.FindLastIndex(group => group.ReplacesList) + 1;
+        if (kept == _undo.Count && _redo.Count == 0) return;
+        _undo.RemoveRange(kept, _undo.Count - kept);
+        _redo.Clear();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 

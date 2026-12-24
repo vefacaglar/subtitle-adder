@@ -56,6 +56,7 @@ public sealed partial class SubtitleViewModel
             OnPropertyChanged(nameof(CanStartPlaylist));
             OnPropertyChanged(nameof(PlaylistSummaryText));
             StartPlaylistCommand?.NotifyCanExecuteChanged();
+            NoteLock();
         }
     }
 
@@ -73,11 +74,13 @@ public sealed partial class SubtitleViewModel
             OnPropertyChanged(nameof(CanStartPlaylist));
             OnPropertyChanged(nameof(PlaylistSummaryText));
             RaiseCommands();
+            NoteLock();
         }
     }
 
+    /// <summary>Not while a job runs, for a video in the background either: the run would stop it, and its result would be lost.</summary>
     public bool CanStartPlaylist =>
-        !IsWorking && _playlist.Any(i => i.State is PlaylistItemState.Pending or PlaylistItemState.Failed);
+        !IsWorking && !_isJobRunning && _playlist.Any(i => i.State is PlaylistItemState.Pending or PlaylistItemState.Failed);
 
     public string PlaylistSummaryText
     {
@@ -313,7 +316,6 @@ public sealed partial class SubtitleViewModel
         var batchDiarize = _diarize;
         var batchSpeakerCount = _speakerCount;
         var batchFormat = _exportFormat;
-        var originalSourceLanguage = _language;
         var outDir = Path.Combine(Path.GetTempPath(), "SubtitleAdder");
         var stage2StartedIds = new HashSet<Guid>();
         var preExtractTasks = new Dictionary<Guid, Task>();
@@ -367,7 +369,7 @@ public sealed partial class SubtitleViewModel
         IsPlaylistRunning = true;
         foreach (var item in _playlist.Where(i => i.State is PlaylistItemState.Pending or PlaylistItemState.Failed).ToList())
         {
-            DropTrackLinesForBatch(item.VideoPath);
+            DropLinesForBatch(item.VideoPath);
         }
         try
         {
@@ -408,11 +410,15 @@ public sealed partial class SubtitleViewModel
 
                 // Step 1: Load or create the background session for nextItem.VideoPath without changing Vm.Video or triggering Player.Load.
                 var session = GetOrCreateSession(nextItem.VideoPath);
-                DropTrackLinesForBatch(nextItem.VideoPath);
-                if (HoldsHalfTrack(session))
+                DropLinesForBatch(nextItem.VideoPath);
+                if (HoldsOnlyAPart(session))
                 {
-                    // The user's edits of the first part of a track: neither dropped nor passed off as the whole subtitle.
-                    UpdatePlaylistItem(nextItem.Id, PlaylistItemState.Failed, TrackMessages.StoppedByEdit, null);
+                    // The user's edits of a part of the subtitles: neither dropped nor passed off as all of them.
+                    UpdatePlaylistItem(
+                        nextItem.Id,
+                        PlaylistItemState.Failed,
+                        HoldsHalfTrack(session) ? TrackMessages.StoppedByEdit : TrackMessages.TranscriptionStopped,
+                        null);
                     continue;
                 }
                 if (session.Sentences.Count == 0 && SubtitleParser.FindSidecarSubtitle(nextItem.VideoPath) is { } sidecar)
@@ -422,8 +428,7 @@ public sealed partial class SubtitleViewModel
                         var parsed = SubtitleParser.ParseFile(sidecar);
                         if (parsed.Count > 0)
                         {
-                            session.LoadedSubtitlePath = sidecar;
-                            SetSessionSentences(nextItem.VideoPath, [.. parsed]);
+                            PutLines(nextItem.VideoPath, LinesState.OfFile(sidecar, parsed), K("Altyazı Dosyasını Yükle"));
                             SetSessionStatus(nextItem.VideoPath, JobStatus.FinishedStatus);
                         }
                     }
@@ -515,11 +520,17 @@ public sealed partial class SubtitleViewModel
 
             if (pendingTranslations.Count > 0)
             {
+                var shown = _video;
                 if (pendingTranslations.Any(t => !t.IsCompleted) && !token.IsCancellationRequested)
                 {
                     Status = new JobStatus.Working(Label(EngineStage.Translating, null, JobPurpose.Translation), null);
                 }
                 await Task.WhenAll(pendingTranslations).ConfigureAwait(true);
+                // Also when another video was opened meanwhile: the one that was shown must not look busy for good.
+                if (!IsForegroundVideo(shown) && GetOrCreateSession(shown) is { Status: JobStatus.Working } left)
+                {
+                    left.Status = left.Sentences.Count > 0 ? JobStatus.FinishedStatus : JobStatus.IdleStatus;
+                }
                 if (!token.IsCancellationRequested && _status is JobStatus.Working)
                 {
                     Status = JobStatus.FinishedStatus;
@@ -535,8 +546,6 @@ public sealed partial class SubtitleViewModel
         {
             _activePlaylistItemId = null;
             _batchAudioTracks.Clear();
-            TranslationTarget = batchTargetLanguage;
-            Language = originalSourceLanguage;
             IsPlaylistRunning = false;
         }
     }
@@ -703,6 +712,7 @@ public sealed partial class SubtitleViewModel
             if (remaining.Count > 0)
             {
                 var contextualRequest = WithTranslationContext(sentences, remaining);
+                var applied = new AppliedTranslations(preTranslated);
                 var events = StartedOffTheUiThread(engine.Translate(contextualRequest, target, source, model, token), token);
                 await foreach (var engineEvent in events.ConfigureAwait(false))
                 {
@@ -749,7 +759,7 @@ public sealed partial class SubtitleViewModel
                                         Label(EngineStage.Translating, batchFraction, JobPurpose.Translation),
                                         batchFraction);
                                 }
-                                ApplySessionTranslation(videoPath, translation.Sentences, translation.Language, remaining, mergeIntoExisting: true);
+                                ApplySessionTranslation(videoPath, translation.Sentences, translation.Language, remaining, applied, mergeIntoExisting: true);
                             }).ConfigureAwait(false);
                             break;
                         case EngineEvent.Error error:
@@ -769,6 +779,15 @@ public sealed partial class SubtitleViewModel
                 return;
             }
 
+            await _ui.InvokeAsync(() =>
+            {
+                // What the list shows by now, a translation corrected by hand meanwhile included, is what is saved.
+                var shown = GetOrCreateSession(videoPath).Translations;
+                foreach (var (uid, entry) in mergedEntries.ToList())
+                {
+                    if (shown.TryGetValue(uid, out var now) && now.Language == entry.Language) mergedEntries[uid] = now;
+                }
+            }).ConfigureAwait(false);
             var finalTranslated = sentences
                 .Select(s => mergedEntries.TryGetValue(s.Uid, out var e) && e.Text.Length > 0
                     ? s with { Text = e.Text, Words = [], NeedsReview = e.NeedsReview }
@@ -778,9 +797,12 @@ public sealed partial class SubtitleViewModel
             var rendered = await engine.RenderAsync(finalTranslated, format, token).ConfigureAwait(false);
             var outPath = Path.ChangeExtension(videoPath, format.RawValue());
             var savedName = Path.GetFileName(outPath);
-            if (Path.GetDirectoryName(outPath) is { Length: > 0 } dir && Directory.Exists(dir))
+            if (Path.GetDirectoryName(outPath) is { Length: > 0 } dir && Directory.Exists(dir)
+                && !await WriteSubtitleFileAsync(outPath, rendered, token).ConfigureAwait(false))
             {
-                await File.WriteAllTextAsync(outPath, rendered, new System.Text.UTF8Encoding(false), token).ConfigureAwait(false);
+                await _ui.InvokeAsync(() =>
+                    UpdatePlaylistItem(itemId, PlaylistItemState.Failed, LocalizedMessage.Key("Çeviri tamamlanamadı."), null)).ConfigureAwait(false);
+                return;
             }
 
             await _ui.InvokeAsync(() =>

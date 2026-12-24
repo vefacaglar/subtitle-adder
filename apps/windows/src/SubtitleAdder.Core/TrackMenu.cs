@@ -44,7 +44,7 @@ public sealed record TrackMenuState
     public int? Reading { get; init; }
     public double ReadingFraction { get; init; }
 
-    /// <summary>A job or a batch run works on the video's lines: no text track can be read into them.</summary>
+    /// <summary>A job or a batch run works on the video's lines: no text track can be read into them, and nothing clears them.</summary>
     public bool LinesLocked { get; init; }
 
     /// <summary>Only the first part of the <see cref="Loaded"/> track is in the list.</summary>
@@ -74,12 +74,13 @@ public sealed record TrackMenu(IReadOnlyList<TrackItem> Audio, IReadOnlyList<Tra
         if (tracks.Subtitles.Any(t => t.Kind is SubtitleTrackKind.Text or SubtitleTrackKind.Picture))
         {
             // Checked while none of the video's own tracks is on (an imported or generated subtitle included). It clears
-            // lines only while they are exactly the track's, so it is off limits once the user changed them.
+            // lines only while they are exactly the track's and no job works on them, so it is off limits once the user
+            // changed them or translates them.
             subtitles.Insert(0, new TrackItem(
                 new TrackChoice.SubtitleOff(),
                 L("Kapalı"),
                 Active: state.ShownPicture is null && state.Loaded is null && state.Reading is null,
-                Enabled: state.ShownPicture is not null || state.Loaded is null || state.LoadedPristine));
+                Enabled: state.ShownPicture is not null || state.Loaded is null || (state.LoadedPristine && !state.LinesLocked)));
         }
         return new TrackMenu(audio, subtitles);
 
@@ -255,4 +256,12 @@ public static class TrackMessages
     /// <summary>The user changed lines that were still coming in; choosing the track again adds the rest.</summary>
     public static LocalizedMessage StoppedByEdit { get; } =
         LocalizedMessage.Key("Videodaki altyazının yalnızca bir kısmı yüklendi: okunurken altyazı değişti. Parçayı yeniden seç.");
+
+    /// <summary>A translation of lines that are not all of the subtitles is not saved by itself.</summary>
+    public static LocalizedMessage PartNotSaved { get; } =
+        LocalizedMessage.Key("Çeviri videonun klasörüne kaydedilmedi: satırlar altyazının yalnızca bir kısmı. İstersen kendin kaydedebilirsin.");
+
+    /// <summary>The user edited what a transcription that did not get to the end left behind.</summary>
+    public static LocalizedMessage TranscriptionStopped { get; } =
+        LocalizedMessage.Key("Satırlar yarıda kalan bir konuşma tanımadan. Hepsi için altyazıyı yeniden üret.");
 }

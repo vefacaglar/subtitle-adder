@@ -187,6 +187,42 @@
         "tr": { "stringUnit": { "state": "translated", "value": "yalnızca bir kısmı yüklendi" } }
       }
     },
+    "Altyazı Parçasını Kapat": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Turn Off Subtitle Track" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Altyazı Parçasını Kapat" } }
+      }
+    },
+    "Altyazı Dosyasını Yükle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Load Subtitle File" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Altyazı Dosyasını Yükle" } }
+      }
+    },
+    "Altyazı Üret": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Generate Subtitles" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Altyazı Üret" } }
+      }
+    },
+    "konuşma tanıma yarıda kaldı": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "the transcription did not finish" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "konuşma tanıma yarıda kaldı" } }
+      }
+    },
+    "Satırlar yarıda kalan bir konuşma tanımadan. Hepsi için altyazıyı yeniden üret.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The lines are from a transcription that did not finish. Generate the subtitles again to get all of them." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Satırlar yarıda kalan bir konuşma tanımadan. Hepsi için altyazıyı yeniden üret." } }
+      }
+    },
+    "Çeviri videonun klasörüne kaydedilmedi: satırlar altyazının yalnızca bir kısmı. İstersen kendin kaydedebilirsin.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The translation was not saved to the video's folder: the lines are only part of the subtitles. You can still save it yourself." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Çeviri videonun klasörüne kaydedilmedi: satırlar altyazının yalnızca bir kısmı. İstersen kendin kaydedebilirsin." } }
+      }
+    },
     "Çeviri sağlayıcısı": {
       "localizations": {
         "en": {

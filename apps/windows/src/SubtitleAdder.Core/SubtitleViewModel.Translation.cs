@@ -141,10 +141,7 @@ public sealed partial class SubtitleViewModel
         if (request.Count == 0)
         {
             SetSessionStatus(jobVideo, JobStatus.FinishedStatus);
-            if (autoSave && session.Translations.Count > 0 &&
-                (jobVideo ?? session.LoadedSubtitlePath) is { } basePath &&
-                Path.GetDirectoryName(basePath) is { Length: > 0 } autoDir &&
-                Directory.Exists(autoDir))
+            if (autoSave && CanAutoSave(jobVideo))
             {
                 CurrentJob = SaveSessionSubtitleToVideoFolderAsync(jobVideo, exportFormat, externalCompletion);
                 return;
@@ -163,6 +160,7 @@ public sealed partial class SubtitleViewModel
         var alreadyDoneCount = reuseExistingTranslations ? Math.Max(0, session.Sentences.Count - request.Count) : 0;
         var initialFraction = alreadyDoneCount > 0 ? Math.Clamp((double)alreadyDoneCount / totalCount, 0.0, 0.99) : (double?)null;
         var contextualRequest = WithTranslationContext(session.Sentences, request);
+        var applied = new AppliedTranslations(session.Translations);
         var initStatus = initialFraction is { } initF
             ? new JobStatus.Working(Label(EngineStage.Translating, initF, JobPurpose.Translation), initF)
             : new JobStatus.Working(LocalizedMessage.Key("Çeviri hazırlanıyor…"), null);
@@ -189,6 +187,7 @@ public sealed partial class SubtitleViewModel
                         translation.Sentences,
                         translation.Language,
                         request,
+                        applied,
                         mergeIntoExisting: reuseExistingTranslations || selectedUids is not null,
                         preserveOtherLanguages: selectedUids is not null);
                     if (!_isPlaylistRunning && !string.IsNullOrWhiteSpace(jobVideo))
@@ -211,16 +210,31 @@ public sealed partial class SubtitleViewModel
             Task<string?>? saveTask = null;
             await _ui.InvokeAsync(() =>
             {
-                if (autoSave && session.Translations.Count > 0 &&
-                    (jobVideo ?? session.LoadedSubtitlePath) is { } basePath &&
-                    Path.GetDirectoryName(basePath) is { Length: > 0 } dir &&
-                    Directory.Exists(dir))
-                {
-                    saveTask = SaveSessionSubtitleToVideoFolderAsync(jobVideo, exportFormat);
-                }
+                if (autoSave && CanAutoSave(jobVideo)) saveTask = SaveSessionSubtitleToVideoFolderAsync(jobVideo, exportFormat);
             }).ConfigureAwait(false);
             if (saveTask is not null) await saveTask.ConfigureAwait(false);
         }, externalCompletion: externalCompletion);
+    }
+
+    /// <summary>
+    /// Whether a finished translation is saved next to the video by itself. Not when the lines are only a part of the subtitles
+    /// (half a track, a transcription that stopped): the file would pass for all of them, so the user is told instead.
+    /// </summary>
+    private bool CanAutoSave(string? jobVideo)
+    {
+        var session = GetOrCreateSession(jobVideo);
+        if (session.Translations.Count == 0
+            || (jobVideo ?? session.LoadedSubtitlePath) is not { } basePath
+            || Path.GetDirectoryName(basePath) is not { Length: > 0 } folder
+            || !Directory.Exists(folder))
+        {
+            return false;
+        }
+        if (!HoldsOnlyAPart(session)) return true;
+        if (IsForegroundVideo(jobVideo)) TrackFailed?.Invoke(TrackMessages.PartNotSaved);
+        if (!_isPlaylistRunning && jobVideo is not null)
+            EnsureOrUpdateVideoPlaylistItem(jobVideo, session.DetectedLanguage, PlaylistItemState.Completed, TrackMessages.PartNotSaved, 1.0);
+        return false;
     }
 
     private async Task<string?> SaveSessionSubtitleToVideoFolderAsync(
@@ -232,7 +246,7 @@ public sealed partial class SubtitleViewModel
         {
             if (IsForegroundVideo(jobVideo))
             {
-                return await SaveSubtitleToVideoFolderAsync().ConfigureAwait(false);
+                return await SaveSubtitleToVideoFolderAsync(translated: true).ConfigureAwait(false);
             }
 
             var session = GetOrCreateSession(jobVideo);
@@ -243,7 +257,7 @@ public sealed partial class SubtitleViewModel
             }
 
             var outPath = Path.ChangeExtension(basePath, format.RawValue());
-            var useTranslated = session.ExportLanguage == ExportLanguage.Translated && session.Translations.Count > 0;
+            var useTranslated = session.Translations.Count > 0;
             var list = useTranslated
                 ? session.Sentences
                     .Select(s => session.Translations.TryGetValue(s.Uid, out var e) && e.Text.Length > 0
@@ -253,8 +267,7 @@ public sealed partial class SubtitleViewModel
                 : session.Sentences;
 
             var rendered = await engine.RenderAsync(list, format).ConfigureAwait(false);
-            if (rendered is null) return null;
-            await File.WriteAllTextAsync(outPath, rendered, new System.Text.UTF8Encoding(false)).ConfigureAwait(false);
+            if (rendered is null || !await WriteSubtitleFileAsync(outPath, rendered).ConfigureAwait(false)) return null;
             var savedName = Path.GetFileName(outPath);
             VideoCardViewModel.InvalidateSidecarCache(jobVideo);
 
@@ -391,6 +404,7 @@ public sealed partial class SubtitleViewModel
     {
         if (batch.Count == 0 || source == target) return;
         var session = GetOrCreateSession(jobVideo);
+        var applied = new AppliedTranslations(session.Translations);
 
         try
         {
@@ -409,6 +423,7 @@ public sealed partial class SubtitleViewModel
             {
                 if (token.IsCancellationRequested) return;
                 contextualRequest = WithTranslationContext(session.Sentences, batch);
+                applied.Entries = session.Translations;
                 alreadyTranslatedCount = session.Translations.Count;
                 var initFrac = alreadyTranslatedCount > 0 && session.Sentences.Count > 0
                     ? Math.Clamp((double)alreadyTranslatedCount / session.Sentences.Count, 0.0, 0.99)
@@ -448,7 +463,7 @@ public sealed partial class SubtitleViewModel
                     {
                         if (!token.IsCancellationRequested)
                         {
-                            ApplySessionTranslation(jobVideo, translation.Sentences, translation.Language, batch, mergeIntoExisting: true);
+                            ApplySessionTranslation(jobVideo, translation.Sentences, translation.Language, batch, applied, mergeIntoExisting: true);
                             var total = Math.Max(1, session.Sentences.Count);
                             var overall = Math.Clamp((double)session.Translations.Count / total, 0.0, 0.99);
                             SetSessionAsyncTranslating(jobVideo, true, overall);
@@ -482,6 +497,16 @@ public sealed partial class SubtitleViewModel
     }
 
     /// <summary>
+    /// What a job last put into its session (at first: what it found there). An entry that is not that any more was changed by
+    /// hand meanwhile, and the job's next event, which repeats every line so far, leaves it alone.
+    /// </summary>
+    private sealed class AppliedTranslations(IReadOnlyDictionary<Guid, TranslationEntry> found)
+    {
+        public IReadOnlyDictionary<Guid, TranslationEntry> Found { get; } = found;
+        public IReadOnlyDictionary<Guid, TranslationEntry> Entries { get; set; } = found;
+    }
+
+    /// <summary>
     /// Enumerates an engine stream whose first step, which resolves and starts the engine, runs on the thread pool: that can
     /// take hundreds of milliseconds, and the caller may be on the UI thread.
     /// </summary>
@@ -501,29 +526,45 @@ public sealed partial class SubtitleViewModel
         }
     }
 
+    /// <summary>
+    /// Puts a job's translated lines into its session. Never the toolbar's target language: that is the user's choice for the
+    /// next job. Results for lines that are gone (others took their place) are dropped.
+    /// </summary>
     private void ApplySessionTranslation(
         string? jobVideo,
         IReadOnlyList<Sentence> translated,
         string language,
         IReadOnlyList<Sentence> source,
+        AppliedTranslations applied,
         bool mergeIntoExisting = false,
         bool preserveOtherLanguages = false)
     {
         var session = GetOrCreateSession(jobVideo);
+        var present = session.Sentences.Select(s => s.Uid).ToHashSet();
+        var requested = source.Where(s => present.Contains(s.Uid)).DistinctBy(s => s.Id).ToDictionary(s => s.Id);
+        var results = translated.Where(result => requested.ContainsKey(result.Id)).ToList();
+        if (results.Count == 0) return;
+
+        bool ChangedByHand(Guid uid) => session.Translations.TryGetValue(uid, out var now)
+            && now.Language == language && now != applied.Entries.GetValueOrDefault(uid);
+
         var hadTranslations = session.Translations.Count > 0;
         var entries = mergeIntoExisting && (preserveOtherLanguages || session.TranslationLanguage == language)
             ? new Dictionary<Guid, TranslationEntry>(session.Translations)
-            : new Dictionary<Guid, TranslationEntry>();
-        for (var index = 0; index < translated.Count; index++)
+            : session.Translations.Where(pair => ChangedByHand(pair.Key)).ToDictionary();
+        foreach (var result in results)
         {
-            var result = translated[index];
-            var original = source.FirstOrDefault(s => s.Id == result.Id);
-            if (original is null) continue;
-            if (result.NeedsReview && session.Translations.TryGetValue(original.Uid, out var existing))
-                entries[original.Uid] = existing with { NeedsReview = true };
-            else
-                entries[original.Uid] = new TranslationEntry(result.Text, original.Text, language, result.NeedsReview);
+            var original = requested[result.Id];
+            if (ChangedByHand(original.Uid)) continue;
+            // A line the engine gave up on keeps the translation it had, also one that the job's first event took away.
+            var existing = !result.NeedsReview ? null
+                : session.Translations.GetValueOrDefault(original.Uid)
+                    ?? (applied.Found.GetValueOrDefault(original.Uid) is { } before && before.Language == language ? before : null);
+            entries[original.Uid] = existing is not null
+                ? existing with { NeedsReview = true }
+                : new TranslationEntry(result.Text, original.Text, language, result.NeedsReview);
         }
+        applied.Entries = entries;
         session.Translations = entries;
         session.TranslationLanguage = language;
         if (!hadTranslations && entries.Count > 0)
@@ -536,7 +577,6 @@ public sealed partial class SubtitleViewModel
         {
             Translations = new Dictionary<Guid, TranslationEntry>(entries);
             TranslationLanguage = language;
-            TranslationTarget = language;
             if (!hadTranslations && entries.Count > 0)
             {
                 if (DisplayMode == SubtitleDisplay.Original) DisplayMode = SubtitleDisplay.Translation;
@@ -544,12 +584,6 @@ public sealed partial class SubtitleViewModel
             }
         }
     }
-
-    /// <summary>Maps translated lines by their stable <c>Uid</c> values; supports both incremental batches and final results.</summary>
-    private void ApplyTranslation(
-        IReadOnlyList<Sentence> translated, string language, IReadOnlyList<Sentence> source,
-        bool mergeIntoExisting = false, bool preserveOtherLanguages = false) =>
-        ApplySessionTranslation(_video, translated, language, source, mergeIntoExisting, preserveOtherLanguages);
 
     // MARK: - Editing the translation text
 

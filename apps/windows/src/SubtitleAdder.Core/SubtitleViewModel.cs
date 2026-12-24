@@ -158,6 +158,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         /// <summary>Set while the lines come from a subtitle track inside the video.</summary>
         public TrackLines? TrackLines { get; set; }
 
+        /// <summary>
+        /// The list the running transcription last put into the session, until its result arrives. Still set without a running
+        /// one: it stopped on the way, and the lines are only a part.
+        /// </summary>
+        public IReadOnlyList<Sentence>? StoppedTranscript { get; set; }
+
         /// <summary>The audio track the user chose in the player, and the one that plays without a choice.</summary>
         public AudioChoice? AudioChoice { get; set; }
         public int? PlayingAudioTrack { get; set; }
@@ -832,6 +838,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsWorking));
                 RaiseCommands();
             }
+            NoteLock();
         }
     }
 
@@ -860,6 +867,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsWorking));
                 RaiseCommands();
             }
+            NoteLock();
         }
     }
 
@@ -951,8 +959,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             var summary = L("%lld satır · dil: %@", (long)Sentences.Count, language);
             if (TranslationLanguage is { } translated) summary += L(" · çeviri: %@", translated);
             if (_savedSubtitleName is { } saved) summary += L(" · kaydedildi: %@", saved);
-            // Half a track must never pass for the whole one, however long ago its read stopped.
+            // A part must never pass for the whole, however long ago its read or its transcription stopped.
             if (ForegroundHoldsHalfTrack) summary += " · " + L("yalnızca bir kısmı yüklendi");
+            if (HoldsStoppedTranscript(GetOrCreateSession(_video))) summary += " · " + L("konuşma tanıma yarıda kaldı");
             return summary;
         }
     }
@@ -1203,11 +1212,14 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Renders and writes the subtitle file directly to the video's folder with the video's exact base name
-    /// (<see cref="VideoSubtitlePath"/>). Returns the written path, or <c>null</c> if nothing was written.
+    /// (<see cref="VideoSubtitlePath"/>). Returns the written path, or <c>null</c> if nothing was written, as for no lines.
     /// Captures the target video and sentence snapshot before awaiting so switching videos mid-save never
     /// writes the wrong lines or overwrites the newly opened video's session status.
     /// </summary>
-    public async Task<string?> SaveSubtitleToVideoFolderAsync()
+    public Task<string?> SaveSubtitleToVideoFolderAsync() => SaveSubtitleToVideoFolderAsync(translated: false);
+
+    /// <param name="translated">The translation whatever is chosen for the export: what a translation job saves by itself.</param>
+    private async Task<string?> SaveSubtitleToVideoFolderAsync(bool translated)
     {
         var targetVideo = _video;
         var targetLoadedSubtitle = _loadedSubtitlePath;
@@ -1220,8 +1232,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         }
 
         var format = _exportFormat;
-        var exportTranslated = ExportsTranslation;
+        var exportTranslated = ExportsTranslation || (translated && HasTranslations);
         var sentencesSnapshot = exportTranslated ? ExportSentences(true) : _sentences.ToList();
+        if (sentencesSnapshot.Count == 0) return null;
 
         string text;
         try
@@ -1234,7 +1247,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             return null;
         }
 
-        await File.WriteAllTextAsync(path, text, new System.Text.UTF8Encoding(false));
+        if (!await WriteSubtitleFileAsync(path, text)) return null;
         var savedName = Path.GetFileName(path);
         var session = GetOrCreateSession(targetVideo);
         session.SavedSubtitleName = savedName;
@@ -1258,6 +1271,28 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             }
         }
         return path;
+    }
+
+    /// <summary>
+    /// Writes a subtitle file next to a video; <c>false</c> for a text with nothing in it, which must not take the place of a
+    /// file with something in it. The text goes into a file of its own first, so that a cancel, a full disk or the end of the
+    /// app never leaves an empty or cut-off one either.
+    /// </summary>
+    private static async Task<bool> WriteSubtitleFileAsync(string path, string text, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var written = Path.Combine(Path.GetDirectoryName(path) ?? "", $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(written, text, new System.Text.UTF8Encoding(false), token).ConfigureAwait(false);
+            File.Move(written, path, overwrite: true);
+        }
+        catch
+        {
+            DeleteQuietly(written);
+            throw;
+        }
+        return true;
     }
 
     // MARK: - Commands
@@ -1364,6 +1399,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         var summary = L("%lld satır · dil: %@", (long)session.Sentences.Count, session.DetectedLanguage ?? "?");
         if (session.TranslationLanguage is { } language) summary += L(" · çeviri: %@", language);
         if (session.SavedSubtitleName is { } saved) summary += L(" · kaydedildi: %@", saved);
+        if (HoldsHalfTrack(session)) summary += " · " + L("yalnızca bir kısmı yüklendi");
+        if (HoldsStoppedTranscript(session)) summary += " · " + L("konuşma tanıma yarıda kaldı");
         return summary;
     }
 
@@ -1402,13 +1439,19 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void SetSessionSentences(string? videoPath, IReadOnlyList<Sentence> sentences)
+    /// <summary>
+    /// Puts the lines a transcription has so far, or in the end (<paramref name="complete"/>), into its session. Edits made to
+    /// the lines before can't be undone any more: that would bring back the shorter list they were made to.
+    /// </summary>
+    private void SetTranscript(string? videoPath, IReadOnlyList<Sentence> sentences, bool complete)
     {
         var session = GetOrCreateSession(videoPath);
         session.Sentences = sentences;
+        session.StoppedTranscript = complete ? null : sentences;
         if (IsForegroundVideo(videoPath))
         {
             Sentences = sentences;
+            UndoStack.DropEdits();
         }
     }
 
@@ -1419,7 +1462,8 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         if (IsForegroundVideo(videoPath))
         {
             DetectedLanguage = detectedLanguage;
-            ReconcileTranslationTarget();
+            // A batch run works with the target it was started with; the toolbar's is for the videos after it.
+            if (!_isPlaylistRunning) ReconcileTranslationTarget();
         }
     }
 
@@ -1560,6 +1604,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         _activeJobVideo = null;
         Catalog.ActiveModels = new HashSet<string>();
         RaiseCommands();
+        NoteLock();
     }
 
     /// <summary>
@@ -1572,7 +1617,10 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         if (path == _video) return;
         FinishEditing();
         LeaveTracks();
+        // Half a track that a job kept from being dropped when the video was left, and that nothing came of.
+        DropHalfTrack(path);
         SwitchToVideo(path);
+        NoteLock();
         EnterTracks();
     }
 
@@ -1612,8 +1660,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ExportFileName));
                 OnPropertyChanged(nameof(VideoSubtitlePath));
                 RaiseCommands();
-                // Lines read from the video that nobody changed give way to a subtitle file that appeared since.
-                if (IsUntouchedTrack(existingSession)) LookUpSidecar(path, openGen);
+                // Lines read from the video that nobody changed give way to a subtitle file that appeared since, unless a
+                // job works on them.
+                if (IsUntouchedTrack(existingSession) && !AreLinesLockedIn(path)) LookUpSidecar(path, openGen);
                 return;
             }
 
@@ -1671,30 +1720,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             if (sidecar is null || parsed is not { Count: > 0 }) return;
             await _ui.InvokeAsync(() =>
             {
+                ClearUntouchedTrack(targetVideo);
                 var session = GetOrCreateSession(targetVideo);
-                if (IsForegroundVideo(targetVideo) ? ForegroundIsUntouchedTrack : IsUntouchedTrack(session)) ClearTrackLines(targetVideo);
-                if (session.Sentences.Count == 0 && session.Status is JobStatus.Idle)
-                {
-                    ForgetTrackLines(targetVideo);
-                    session.LoadedSubtitlePath = sidecar;
-                    session.Sentences = [.. parsed];
-                    session.Status = JobStatus.FinishedStatus;
-                }
-                if (openGen == Volatile.Read(ref _openVideoGeneration) &&
-                    string.Equals(_video, targetVideo, StringComparison.OrdinalIgnoreCase) &&
-                    _sentences.Count == 0 &&
-                    _status is JobStatus.Idle)
-                {
-                    _loadedSubtitlePath = sidecar;
-                    DisplayMode = SubtitleDisplay.Original;
-                    ExportLanguage = ExportLanguage.Original;
-                    Sentences = session.Sentences;
-                    Status = JobStatus.FinishedStatus;
-                    SaveCurrentVideoSession();
-                    OnPropertyChanged(nameof(ExportFileName));
-                    OnPropertyChanged(nameof(VideoSubtitlePath));
-                    RaiseCommands();
-                }
+                if (session.Sentences.Count > 0 || session.Status is not JobStatus.Idle) return;
+                if (IsForegroundVideo(targetVideo)) CancelTextRead();
+                PutLines(targetVideo, LinesState.OfFile(sidecar, parsed), K("Altyazı Dosyasını Yükle"));
+                if (IsForegroundVideo(targetVideo)) DisplayMode = SubtitleDisplay.Original;
             }).ConfigureAwait(false);
         });
         _ = search.ContinueWith(
@@ -1724,24 +1755,10 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                     Catalog.ActiveModels = new HashSet<string>();
                 }
             }
-            ForgetTrackLines(_video);
-            _loadedSubtitlePath = path;
-            DetectedLanguage = null;
-            _savedSubtitleName = null;
-            Translations = new Dictionary<Guid, TranslationEntry>();
-            TranslationDraft = null;
-            TranslationLanguage = null;
-            Selection = null;
-            Draft = null;
-            UndoStack.Clear();
+            CancelTextRead();
+            FinishEditing();
+            PutLines(_video, LinesState.OfFile(path, parsed), K("Altyazı Dosyasını Yükle"));
             DisplayMode = SubtitleDisplay.Original;
-            ExportLanguage = ExportLanguage.Original;
-            Sentences = [.. parsed];
-            Status = JobStatus.FinishedStatus;
-            SaveCurrentVideoSession();
-            OnPropertyChanged(nameof(ExportFileName));
-            OnPropertyChanged(nameof(VideoSubtitlePath));
-            RaiseCommands();
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -1829,28 +1846,15 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             return;
         }
 
-        ForgetTrackLines(video);
-        session.Sentences = [];
-        session.Translations = new Dictionary<Guid, TranslationEntry>();
-        session.TranslationLanguage = null;
-        session.SavedSubtitleName = null;
-        session.DetectedLanguage = null;
-        session.IsAsyncTranslating = false;
-        session.AsyncTranslationFraction = null;
-
         if (IsForegroundVideo(video))
         {
-            Sentences = [];
-            Translations = new Dictionary<Guid, TranslationEntry>();
-            TranslationDraft = null;
-            TranslationLanguage = null;
-            Selection = null;
-            Draft = null;
-            _savedSubtitleName = null;
-            UndoStack.Clear();
-            DetectedLanguage = null;
-            ModelNotice = null;
+            CancelTextRead();
+            FinishEditing();
         }
+        ClearLines(video, K("Altyazı Üret"));
+        session.IsAsyncTranslating = false;
+        session.AsyncTranslationFraction = null;
+        if (IsForegroundVideo(video)) ModelNotice = null;
 
         if (!bypassQueueCheck && !_isPlaylistRunning && _isJobRunning && !string.Equals(_activeJobVideo, video, StringComparison.OrdinalIgnoreCase))
         {
@@ -1921,7 +1925,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                     }
                     break;
                 case EngineEvent.Partial partial:
-                    SetSessionSentences(video, MergeSentencesPreservingUid(session.Sentences, partial.Sentences));
+                    SetTranscript(video, MergeSentencesPreservingUid(session.Sentences, partial.Sentences), complete: false);
                     if (partial.Language is { Length: > 0 } lang && lang != "?")
                     {
                         SetSessionDetectedLanguage(video, lang);
@@ -1936,7 +1940,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                     }
                     break;
                 case EngineEvent.Result result:
-                    SetSessionSentences(video, MergeSentencesPreservingUid(session.Sentences, result.Value.Sentences));
+                    SetTranscript(video, MergeSentencesPreservingUid(session.Sentences, result.Value.Sentences), complete: true);
                     SetSessionDetectedLanguage(video, result.Value.Language);
                     if (session.IsAsyncTranslating && session.Sentences.Count > 0 && session.Translations.Count > 0)
                     {
@@ -2210,6 +2214,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         _jobId = id;
         _activeJobVideo = jobVideo;
         _isJobRunning = true;
+        NoteLock();
         Catalog.ActiveModels = running;
         DiagnosticLog.Write("Job", $"StartJob jobId={id} models=[{string.Join(",", running)}]");
         bool IsCurrent() => _jobId == id && !token.IsCancellationRequested;
@@ -2247,7 +2252,10 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
                 if (finished)
                 {
                     await _ui.InvokeAsync(() => Catalog.LoadAsync()).ConfigureAwait(false);
-                    if (failure is null && onSuccessAsync is not null)
+                    // Loading the catalog takes a moment in which the job can be stopped or replaced by another: then it
+                    // neither goes on with the translation nor saves what the other one has so far.
+                    await _ui.InvokeAsync(() => finished = IsCurrent()).ConfigureAwait(false);
+                    if (finished && failure is null && onSuccessAsync is not null)
                     {
                         await onSuccessAsync().ConfigureAwait(false);
                     }
@@ -2306,6 +2314,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         _isJobRunning = false;
         _activeJobVideo = null;
         IsAsyncTranslating = false;
+        NoteLock();
         try
         {
             job?.Cancel();
