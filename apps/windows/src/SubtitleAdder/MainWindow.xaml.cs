@@ -1221,6 +1221,8 @@ public sealed partial class MainWindow : Window
     {
         _tracksMenuOpen = true;
         UpdatePreviewControlVisibility();
+        // Built anew each time (the language may have changed).
+        TracksFlyout.Items.Clear();
         UpdateTracksMenu();
     }
 

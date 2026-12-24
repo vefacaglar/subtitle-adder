@@ -112,7 +112,7 @@ public sealed partial class SubtitleViewModel
         Reading = _textRead?.Track ?? (_pictureTrack is { IsReading: true } picture ? picture.Track : null),
         ReadingFraction = _textRead?.Fraction ?? _pictureTrack?.Fraction ?? 0,
         LinesLocked = AreLinesLocked,
-        PartlyLoaded = HoldsHalfTrack,
+        PartlyLoaded = ForegroundHoldsHalfTrack,
     });
 
     /// <summary>A job or a batch run works on the opened video's lines: no track can take their place.</summary>
@@ -322,8 +322,10 @@ public sealed partial class SubtitleViewModel
 
     private TrackLines? ForegroundTrackLines => GetOrCreateSession(_video).TrackLines;
 
-    /// <summary>The list holds only the first part of a track: its read stopped (the user edited the lines) and did not go on.</summary>
-    private bool HoldsHalfTrack => _textRead is null && ForegroundTrackLines is { Complete: false } && _sentences.Count > 0;
+    /// <summary>The session holds only the first part of a track: its read stopped (the user edited the lines) and did not go on.</summary>
+    private static bool HoldsHalfTrack(VideoSessionState session) => session.TrackLines is { Complete: false } && session.Sentences.Count > 0;
+
+    private bool ForegroundHoldsHalfTrack => _textRead is null && HoldsHalfTrack(GetOrCreateSession(_video));
 
     /// <summary>The session holds lines of a track that nobody edited, translated or saved.</summary>
     internal static bool IsUntouchedTrack(VideoSessionState session) =>

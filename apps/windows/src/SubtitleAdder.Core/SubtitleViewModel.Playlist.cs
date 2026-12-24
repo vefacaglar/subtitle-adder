@@ -404,6 +404,12 @@ public sealed partial class SubtitleViewModel
                 // Step 1: Load or create the background session for nextItem.VideoPath without changing Vm.Video or triggering Player.Load.
                 var session = GetOrCreateSession(nextItem.VideoPath);
                 DropTrackLinesForBatch(nextItem.VideoPath);
+                if (HoldsHalfTrack(session))
+                {
+                    // The user's edits of the first part of a track: neither dropped nor passed off as the whole subtitle.
+                    UpdatePlaylistItem(nextItem.Id, PlaylistItemState.Failed, TrackMessages.StoppedByEdit, null);
+                    continue;
+                }
                 if (session.Sentences.Count == 0 && SubtitleParser.FindSidecarSubtitle(nextItem.VideoPath) is { } sidecar)
                 {
                     try

@@ -316,6 +316,59 @@ public sealed class TrackFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task ATranscriptionOfWhichOnlyTheTranslationWasSavedComesBackToo()
+    {
+        var video = Video("a.mkv", Text(3, "de"));
+        _vm.OpenVideo(video);
+        _vm.GenerateAndTranslate();
+        _engine.Jobs.Finish(Make.Result("tr", "", Line(1, "duyulan")));
+        await Make.Eventually(() => _engine.Jobs.TranslateCalls.Count == 1, "translation request");
+        _engine.Jobs.Finish(new EngineEvent.Translation("en", [Line(1, "heard")]));
+        await Make.Eventually(() => !_vm.IsWorking && _vm.StatusText.Contains("a.srt"), "saved translation");
+        Assert.Equal("heard", File.ReadAllText(Path.ChangeExtension(video, ".srt")));
+
+        _vm.ChooseTrack(new TrackChoice.Subtitle(3));
+        (await NextRead()).Complete(Line(1, "eins"));
+        await HasLines("eins");
+        Assert.DoesNotContain("a.srt", _vm.StatusText);
+        _vm.Undo();
+        Assert.Equal(["duyulan"], _vm.Sentences.Select(s => s.Text));
+        Assert.Equal("heard", _vm.TranslationFor(_vm.Sentences[0])?.Text);
+        Assert.Contains("a.srt", _vm.StatusText);
+    }
+
+    [Fact]
+    public async Task ABatchRunDoesNotPassHalfATrackTheUserEditedOffAsTheWholeSubtitle()
+    {
+        var video = Video("a.mkv", Text(3, "de"));
+        _vm.OpenVideo(video);
+        var read = await ReadOf(3);
+        read.Snapshot(Line(1, "eins"), Line(2, "zwei"));
+        await HasLines("eins", "zwei");
+        // Being typed when the run takes the video over.
+        _vm.BeginEditing(_vm.Sentences[0]);
+        _vm.UpdateDraft("yazıyorum", _vm.Sentences[0].Uid);
+        _vm.AddToPlaylist([video]);
+        await _vm.RunPlaylistAsync();
+        await read.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var item = Assert.Single(_vm.Playlist);
+        Assert.Equal((PlaylistItemState.Failed, TrackMessages.StoppedByEdit), (item.State, item.StatusMessage));
+        Assert.Equal(["yazıyorum", "zwei"], _vm.Sentences.Select(s => s.Text));
+        Assert.Empty(_engine.Jobs.TranscribeCalls);
+        Assert.Empty(_engine.Jobs.TranslateCalls);
+        Assert.Empty(Directory.GetFiles(_folder));
+        Assert.Contains("yalnızca bir kısmı yüklendi", _vm.StatusText);
+    }
+
+    /// <summary>Chooses a track by hand and returns its read.</summary>
+    private async Task<TrackEngine.Read> ReadOf(int track)
+    {
+        var count = _engine.Reads.Count;
+        _vm.ChooseTrack(new TrackChoice.Subtitle(track));
+        return await NextRead(count + 1);
+    }
+
+    [Fact]
     public async Task NoTrackTakesTheLinesOfARunningJob()
     {
         _vm.OpenVideo(Video("a.mkv", Text(3, "de")));
@@ -341,9 +394,13 @@ public sealed class TrackFlowTests : IDisposable
         await HasLines("one");
         Assert.Equal(("en", SubtitleDisplay.Both), (_vm.TranslationTarget, _vm.DisplayMode));
         Assert.Equal((null, "both"), (_settings.GetString("translationTarget"), _settings.GetString("subtitleDisplayMode")));
-        // The toolbar's language is another one: still no change because of the track.
-        _vm.Language = "de";
-        Assert.Equal("en", _vm.TranslationTarget);
+        // Changing the spoken language, even to the target, changes neither the target nor what the lines are in.
+        foreach (var spoken in new[] { "de", "en", "" })
+        {
+            _vm.Language = spoken;
+            Assert.Equal(("en", "en"), (_vm.TranslationTarget, _vm.TranslationSource));
+            Assert.Null(_settings.GetString("translationTarget"));
+        }
         // Same language: the user is told, nothing is picked for them.
         _vm.TranslateLines();
         Assert.Equal(JobStatusKind.Failed, _vm.StatusKind);

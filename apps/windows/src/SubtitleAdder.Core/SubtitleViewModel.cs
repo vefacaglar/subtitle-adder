@@ -952,7 +952,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             if (TranslationLanguage is { } translated) summary += L(" · çeviri: %@", translated);
             if (_savedSubtitleName is { } saved) summary += L(" · kaydedildi: %@", saved);
             // Half a track must never pass for the whole one, however long ago its read stopped.
-            if (HoldsHalfTrack) summary += " · " + L("yalnızca bir kısmı yüklendi");
+            if (ForegroundHoldsHalfTrack) summary += " · " + L("yalnızca bir kısmı yüklendi");
             return summary;
         }
     }
@@ -1304,8 +1304,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
     /// <summary>The target language can't be the same as the source language; if it is, switches to another target.</summary>
     public void ReconcileTranslationTarget()
     {
-        // Not for the language of a subtitle track: loading one never changes the user's target.
-        if (SpokenLanguage is not { } source || source != _translationTarget) return;
+        // Lines of a subtitle track inside the video have a language of their own: neither loading them nor changing the
+        // spoken language while they are there touches the user's target.
+        if (ForegroundTrackLines is not null || SpokenLanguage is not { } source || source != _translationTarget) return;
         if (SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != source) is not { } next) return;
         TranslationTarget = next.Code;
     }
