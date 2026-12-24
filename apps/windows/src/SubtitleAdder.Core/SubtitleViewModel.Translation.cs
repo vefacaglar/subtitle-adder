@@ -273,7 +273,7 @@ public sealed partial class SubtitleViewModel
 
             await _ui.InvokeAsync(() =>
             {
-                session.SavedSubtitleName = savedName;
+                NoteSaved(session, savedName);
                 if (IsForegroundVideo(jobVideo))
                 {
                     _savedSubtitleName = savedName;
@@ -423,7 +423,7 @@ public sealed partial class SubtitleViewModel
             {
                 if (token.IsCancellationRequested) return;
                 contextualRequest = WithTranslationContext(session.Sentences, batch);
-                applied.Entries = session.Translations;
+                applied = new AppliedTranslations(session.Translations);
                 alreadyTranslatedCount = session.Translations.Count;
                 var initFrac = alreadyTranslatedCount > 0 && session.Sentences.Count > 0
                     ? Math.Clamp((double)alreadyTranslatedCount / session.Sentences.Count, 0.0, 0.99)
@@ -497,13 +497,14 @@ public sealed partial class SubtitleViewModel
     }
 
     /// <summary>
-    /// What a job last put into its session (at first: what it found there). An entry that is not that any more was changed by
-    /// hand meanwhile, and the job's next event, which repeats every line so far, leaves it alone.
+    /// What a job found in its session, and per line what it last put there itself (until then: what it found). An entry of the
+    /// session that is not that any more was changed by hand meanwhile. The job's events, which each repeat every line so far,
+    /// leave it alone, and it never gets in here: the next event would take it for the job's own.
     /// </summary>
     private sealed class AppliedTranslations(IReadOnlyDictionary<Guid, TranslationEntry> found)
     {
         public IReadOnlyDictionary<Guid, TranslationEntry> Found { get; } = found;
-        public IReadOnlyDictionary<Guid, TranslationEntry> Entries { get; set; } = found;
+        public Dictionary<Guid, TranslationEntry> Own { get; } = new(found);
     }
 
     /// <summary>
@@ -546,7 +547,7 @@ public sealed partial class SubtitleViewModel
         if (results.Count == 0) return;
 
         bool ChangedByHand(Guid uid) => session.Translations.TryGetValue(uid, out var now)
-            && now.Language == language && now != applied.Entries.GetValueOrDefault(uid);
+            && now.Language == language && now != applied.Own.GetValueOrDefault(uid);
 
         var hadTranslations = session.Translations.Count > 0;
         var entries = mergeIntoExisting && (preserveOtherLanguages || session.TranslationLanguage == language)
@@ -560,11 +561,10 @@ public sealed partial class SubtitleViewModel
             var existing = !result.NeedsReview ? null
                 : session.Translations.GetValueOrDefault(original.Uid)
                     ?? (applied.Found.GetValueOrDefault(original.Uid) is { } before && before.Language == language ? before : null);
-            entries[original.Uid] = existing is not null
+            applied.Own[original.Uid] = entries[original.Uid] = existing is not null
                 ? existing with { NeedsReview = true }
                 : new TranslationEntry(result.Text, original.Text, language, result.NeedsReview);
         }
-        applied.Entries = entries;
         session.Translations = entries;
         session.TranslationLanguage = language;
         if (!hadTranslations && entries.Count > 0)

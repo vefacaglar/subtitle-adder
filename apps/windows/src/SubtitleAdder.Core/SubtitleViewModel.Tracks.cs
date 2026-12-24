@@ -34,7 +34,8 @@ public sealed partial class SubtitleViewModel
         string? SavedSubtitleName,
         ExportLanguage ExportLanguage,
         TrackLines? Track,
-        IReadOnlyList<Sentence>? StoppedTranscript = null)
+        IReadOnlyList<Sentence>? StoppedTranscript = null,
+        int SavedAt = 0)
     {
         /// <summary>No lines, as for a video that was just opened.</summary>
         public static LinesState None { get; } = new(
@@ -442,7 +443,8 @@ public sealed partial class SubtitleViewModel
         if (!HasJob(video))
         {
             if (IsUntouchedTrack(session)) ClearLines(video, K("Altyazı Parçasını Kapat"));
-            else if (HoldsStoppedTranscript(session) && ReferenceEquals(session.Sentences, session.StoppedTranscript)) ClearLines(video, K("Altyazı Üret"));
+            else if (HoldsStoppedTranscript(session) && ReferenceEquals(session.Sentences, session.StoppedTranscript) && session.Translations.Count == 0)
+                ClearLines(video, K("Altyazı Üret"));
         }
         RaiseTracks();
     }
@@ -626,7 +628,10 @@ public sealed partial class SubtitleViewModel
 
     private LinesState CurrentLines => new(
         _sentences, _translations, _translationLanguage, _detectedLanguage, _loadedSubtitlePath, _savedSubtitleName, _exportLanguage,
-        ForegroundTrackLines, GetOrCreateSession(_video).StoppedTranscript);
+        ForegroundTrackLines, GetOrCreateSession(_video).StoppedTranscript, SavesOf(_savedSubtitleName));
+
+    /// <summary>How often the file of this name next to the opened video was written so far.</summary>
+    private int SavesOf(string? name) => name is null ? 0 : GetOrCreateSession(_video).Saves.GetValueOrDefault(name);
 
     /// <summary>
     /// Replaces the opened video's lines. The choice of what to show over the video is left alone (without translations the
@@ -637,7 +642,8 @@ public sealed partial class SubtitleViewModel
         TranslationDraft = null;
         Draft = null;
         _loadedSubtitlePath = lines.LoadedSubtitlePath;
-        _savedSubtitleName = lines.SavedSubtitleName;
+        // The file was written again since these lines were saved into it: they are not in it any more.
+        _savedSubtitleName = SavesOf(lines.SavedSubtitleName) == lines.SavedAt ? lines.SavedSubtitleName : null;
         // First the marks, so that whoever reacts to the new lines already knows where they are from.
         var session = GetOrCreateSession(_video);
         session.TrackLines = lines.Track;

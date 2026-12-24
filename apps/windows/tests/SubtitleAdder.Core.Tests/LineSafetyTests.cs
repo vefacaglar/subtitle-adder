@@ -297,6 +297,27 @@ public sealed class LineSafetyTests : TrackTestBase
         Assert.Equal("half|all", File.ReadAllText(Srt(video)));
     }
 
+    [Fact]
+    public async Task ABatchRunKeepsTheTranslationsOfAStoppedTranscription()
+    {
+        var video = Video("a.mkv");
+        _vm.OpenVideo(video);
+        await _vm.TrackWork;
+        await TranscribeOneLineAndStop();
+        _vm.TranslateLines();
+        await FinishTranslation("half");
+        _vm.SetTranslationText("corrected", _vm.Sentences[0].Uid);
+        _vm.OpenVideo(Video("b.mkv"));   // in the background nothing could be undone
+        _vm.ClearPlaylist();
+        _vm.AddToPlaylist([video]);
+        await _vm.RunPlaylistAsync().WaitAsync(Patience);
+        var item = Assert.Single(_vm.Playlist);
+        Assert.Equal((PlaylistItemState.Failed, TrackMessages.TranscriptionStopped), (item.State, item.StatusMessage));
+        _vm.OpenVideo(video);
+        Assert.Equal("corrected", _vm.TranslationFor(Assert.Single(_vm.Sentences))?.Text);
+        Assert.Empty(Directory.GetFiles(_folder));
+    }
+
     [Theory]
     [InlineData("old")]
     [InlineData("the old text is longer than the new one")]
@@ -329,6 +350,30 @@ public sealed class LineSafetyTests : TrackTestBase
     }
 
     // MARK: - Undo
+
+    [Fact]
+    public async Task UndoDoesNotCallLinesSavedWhoseFileWasWrittenOver()
+    {
+        await OpenTranscribed(Text(3, "de"));
+        _vm.AutoSaveSubtitle = true;
+        _engine.Jobs.Reset();
+        _vm.TranslateLines();
+        await FinishTranslation("heard");
+        Assert.Contains("kaydedildi: a.srt", _vm.StatusText);
+        await LoadTrack(3, "eins");
+        _vm.Undo();
+        Assert.Contains("kaydedildi: a.srt", _vm.StatusText);   // it still is
+        _vm.Redo();
+        _engine.Jobs.Reset();
+        _vm.TranslateLines();
+        await FinishTranslation("one");
+        _vm.Undo();
+        IsTheTranscription();
+        Assert.DoesNotContain("kaydedildi", _vm.StatusText);
+        _vm.Redo();
+        Assert.Equal(["eins"], Texts);
+        Assert.Contains("kaydedildi: a.srt", _vm.StatusText);
+    }
 
     [Fact]
     public async Task ATrackBeingTranslatedIsNotTakenAwayByUndo()
@@ -505,8 +550,12 @@ public sealed class LineSafetyTests : TrackTestBase
         _engine.Jobs.Events.Writer.TryWrite(new EngineEvent.Translation("en", [Line(1, "one")]));
         await Make.Eventually(() => _vm.Translations.Count == 1, "first line");
         _vm.SetTranslationText("ONE", _vm.Sentences[0].Uid);
-        // Every event repeats the lines so far.
-        _engine.Jobs.Finish(new EngineEvent.Translation("en", [Line(1, "one"), Line(2, "two")]));
+        // Every event repeats the lines so far, however many there are.
+        _engine.Jobs.Finish(
+            new EngineEvent.Translation("en", [Line(1, "one")]),
+            new EngineEvent.Translation("en", [Line(1, "one"), Line(2, "two")]),
+            new EngineEvent.Translation("en", [Line(1, "one"), Line(2, "two")]),
+            new EngineEvent.Translation("en", [Line(1, "one"), Line(2, "two")]));
         await work.WaitAsync(Patience);
         Assert.Equal(["ONE", "two"], _vm.Sentences.Select(s => _vm.TranslationFor(s)?.Text));
         Assert.Equal("ONE|two", File.ReadAllText(Srt(video)));

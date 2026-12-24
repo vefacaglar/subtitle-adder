@@ -808,7 +808,7 @@ public sealed partial class SubtitleViewModel
             await _ui.InvokeAsync(() =>
             {
                 var session = GetOrCreateSession(videoPath);
-                session.SavedSubtitleName = savedName;
+                NoteSaved(session, savedName);
                 if (session.Status is not JobStatus.Working)
                 {
                     session.Status = JobStatus.FinishedStatus;

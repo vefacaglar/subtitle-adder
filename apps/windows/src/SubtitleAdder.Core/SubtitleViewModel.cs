@@ -149,6 +149,9 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         public string? TranslationLanguage { get; set; }
         public string? LoadedSubtitlePath { get; set; }
         public string? SavedSubtitleName { get; set; }
+
+        /// <summary>How often each file next to the video was written: lines saved into one that was written again are not in it any more.</summary>
+        public Dictionary<string, int> Saves { get; } = new(StringComparer.OrdinalIgnoreCase);
         public JobStatus Status { get; set; } = JobStatus.IdleStatus;
         public bool IsAsyncTranslating { get; set; }
         public double? AsyncTranslationFraction { get; set; }
@@ -1250,7 +1253,7 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         if (!await WriteSubtitleFileAsync(path, text)) return null;
         var savedName = Path.GetFileName(path);
         var session = GetOrCreateSession(targetVideo);
-        session.SavedSubtitleName = savedName;
+        NoteSaved(session, savedName);
         if (session.Status is not JobStatus.Working)
         {
             session.Status = JobStatus.FinishedStatus;
@@ -1271,6 +1274,12 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
             }
         }
         return path;
+    }
+
+    private static void NoteSaved(VideoSessionState session, string name)
+    {
+        session.SavedSubtitleName = name;
+        session.Saves[name] = session.Saves.GetValueOrDefault(name) + 1;
     }
 
     /// <summary>
