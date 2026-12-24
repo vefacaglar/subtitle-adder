@@ -280,8 +280,7 @@ public sealed class FileExplorerPane : Grid
         ToolTipService.SetToolTip(_openExplorerButton, L("Dosya Gezgini'nde aç"));
         AutomationProperties.SetName(_openExplorerButton, L("Dosya Gezgini'nde aç"));
 
-        _searchBox.PlaceholderText = L("Klasörde veya SSD indeksinde ara…");
-        AutomationProperties.SetName(_searchBox, L("Klasörde veya SSD indeksinde ara…"));
+        UpdateSearchPlaceholder();
 
         _emptyStateText.Text = L("Bu klasörde medya dosyası bulunamadı");
 
@@ -298,6 +297,14 @@ public sealed class FileExplorerPane : Grid
         }
     }
 
+    /// <summary>Without a profile a search never looks into the index, so the box does not promise it.</summary>
+    private void UpdateSearchPlaceholder()
+    {
+        var text = _viewModel.IsLoggedIn ? L("Klasörde veya SSD indeksinde ara…") : L("Klasörde ara…");
+        _searchBox.PlaceholderText = text;
+        AutomationProperties.SetName(_searchBox, text);
+    }
+
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         switch (e.PropertyName)
@@ -310,6 +317,10 @@ public sealed class FileExplorerPane : Grid
             case nameof(FileExplorerViewModel.StatusSummary):
             case nameof(FileExplorerViewModel.TotalIndexedFiles):
                 SyncHeaderAndStatus();
+                break;
+
+            case nameof(FileExplorerViewModel.IsLoggedIn):
+                UpdateSearchPlaceholder();
                 break;
 
             case nameof(FileExplorerViewModel.SearchQuery):

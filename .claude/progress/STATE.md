@@ -1,6 +1,15 @@
 # State
 
-## Latest update — 2026-11-03: DeepSeek queue slowness investigation and request diagnostics
+## Latest update — 2026-12-24: back to the native apps, everything missing ported from the Rust version
+
+- `main` and `native-old` hold the native apps (WinUI on .NET 11, SwiftUI) with the Python engine. The Rust version (v1.0.12) exists only on `rust-final`; never delete or move that branch.
+- Ported or fixed, with tests: Windows profile privacy (five commits of old main), encrypted provider keys on both platforms in the Rust file format (no Keychain on macOS, the user does not want it), key transport rules, `tracks` / `extract-subtitles` / `--audio-track` in the engine, track menu, embedded text and picture subtitles, 103 media types and the played copy on Windows, subfolder search, multi-line delete, job and playlist snapshots, live interface font, lower engine priority, job objects, llama.cpp and CUDA install safety, draft-only release workflow, `VERSION` (1.1.0), README.
+- The macOS CI runner has three cores: a test that blocks a shared thread starves the others. Blocking waits go through `onOwnThread`; do not assert short wall-clock times.
+- CI also runs on `ci/**` branches, so macOS work can be compiled before it is merged. Test and compile errors show as annotations, readable without a GitHub login.
+- Windows test instances: `SUBTITLE_ADDER_DATA_DIR` now also separates pipes and the single-instance mutex; set `TMP`/`TEMP` too, since the work folder is `%TEMP%\SubtitleAdder`.
+- Not verified by anyone yet: real films with PGS/VobSub/DVB/XSUB tracks, the real CUDA download, the release workflow and macOS packaging on GitHub, AVKit's own track menu next to the app's, the hidden pointer in full screen.
+
+## Previous update — 2026-11-03: DeepSeek queue slowness investigation and request diagnostics
 
 - User reports that the first queue item translates quickly but later items advance very slowly (around 3%). Short API success does not reproduce or prove this queue behavior is fixed. During a user-started DeepSeek reproduction the packaged translation process had an established external HTTPS connection, low CPU usage, and no local llama child. A later sample showed a newly created HTTPS connection, consistent with continued requests. The earlier observation of local llama was explicitly explained by the user switching to local while debugging; it is NOT evidence of a provider-switch bug.
 - Live synthetic checks: source engine translated 12 lines in two requests in **4.66 s**; the existing packaged CLI translated 12 lines in **9.64 s** with no review flags. No UI was launched or controlled; only a separate headless CLI test and read-only inspection of relevant engine processes/connections were used. Existing jobs and provider selections were not changed.

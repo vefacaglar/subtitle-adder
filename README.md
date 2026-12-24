@@ -17,10 +17,14 @@
 - **Makes readable subtitles**: cuts at sentence ends and pauses, and splits long sentences at a natural point.
 - **Tells speakers apart** (optional): a subtitle never mixes two speakers, and SRT and VTT mark a change with a dash.
 - **Translates** between Turkish, English, Portuguese, Spanish, Russian, German, French, Japanese and Chinese.
+- **Uses what is already in the video**: reads its own text subtitles into the editor, shows its picture subtitles (PGS,
+  VobSub, DVB, XSUB) over the picture, and lets you choose the audio track to hear and to transcribe.
+- **Plays what the system player cannot**, from a temporary copy the engine makes.
 - **Lets you edit** text and timing over the playing video, split and merge lines, undo, and translate selected lines
   again. Lines that could not be translated are marked for review.
 - **Opens** SRT, VTT, ASS, SSA and JSON subtitles and **exports** SRT, VTT and JSON.
-- **Works through playlists**, one video after another, and has a file explorer with search.
+- **Works through playlists**, one video after another, and has a file explorer whose search looks in all
+  folders below the open one.
 - **Keeps local profiles** (optional, with a password) with watch progress, ratings and lists, encrypted on disk.
 - Has a Turkish and an English user interface.
 
@@ -107,6 +111,8 @@ yerel uygulamaları vardır; arayüz Türkçe ve İngilizcedir.
 
 - **Ne yapar:** konuşmayı yazıya döker, okunaklı altyazılara böler, isterseniz konuşmacıları ayırır ve dokuz dil
   arasında çeviri yapar. Altyazıyı video üzerinde düzenleyip SRT, VTT veya JSON olarak kaydedebilirsiniz.
+- **Videonun içindekiler:** kendi altyazılarını düzenleyiciye alır, resim altyazılarını görüntünün üzerinde gösterir; hangi
+  ses parçasının dinleneceğini ve yazıya döküleceğini seçebilirsiniz.
 - **Gizlilik:** ses ve video hiçbir yere gönderilmez. İnternet yalnızca seçtiğiniz modelleri ve gereken bileşenleri
   indirmek için kullanılır. Harici bir çeviri sunucusu ayarlarsanız altyazı **metni** o sunucuya gider.
 - **Kurulum:** paketler [Releases sayfasındadır](https://github.com/vefacaglar/subtitle-adder/releases); bu uygulamalar
