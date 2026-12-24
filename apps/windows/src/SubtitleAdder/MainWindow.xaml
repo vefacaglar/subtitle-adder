@@ -264,7 +264,7 @@
                     </Grid.ColumnDefinitions>
 
                     <Border x:Name="PlayerBorder" Grid.ColumnSpan="3" CornerRadius="8" Background="Black">
-                        <Grid x:Name="PlayerGrid" SizeChanged="PlayerGrid_SizeChanged"
+                        <loc:PlayerSurface x:Name="PlayerGrid" SizeChanged="PlayerGrid_SizeChanged"
                               PointerEntered="PlayerGrid_PointerEntered" PointerExited="PlayerGrid_PointerExited"
                               PointerMoved="PlayerGrid_PointerMoved" PointerWheelChanged="PlayerGrid_PointerWheelChanged">
                             <MediaPlayerElement x:Name="PlayerElement" AreTransportControlsEnabled="False" Stretch="Uniform" RequestedTheme="Dark"
@@ -272,6 +272,16 @@
                             <Grid x:Name="OverlayArea" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                                 <loc:OverlayLabel x:Name="Overlay" />
                             </Grid>
+                            <!-- Picture subtitles of the video, placed by UpdatePictures -->
+                            <Canvas x:Name="PictureOverlay" IsHitTestVisible="False" />
+                            <Border x:Name="PreparingPanel" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,60,0,0" Padding="16,10,10,10"
+                                    CornerRadius="8" Background="#CC1C1C1E" BorderBrush="#40FFFFFF" BorderThickness="1" RequestedTheme="Dark" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <ProgressRing x:Name="PreparingRing" Width="18" Height="18" IsActive="False" />
+                                    <TextBlock loc:Localize.Text="Video önizlemesi hazırlanıyor…" VerticalAlignment="Center" Foreground="#D9FFFFFF" />
+                                    <Button Padding="10,4" Click="CancelPreparing_Click" loc:Localize.Content="Vazgeç" loc:Localize.AutomationName="Vazgeç" />
+                                </StackPanel>
+                            </Border>
                             <loc:PreviewTransportControls x:Name="PreviewControls" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                                                           Margin="0,0,0,14" />
                             <loc:PlayerEngagementBar x:Name="PlayerEngagementBar" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10"
@@ -288,6 +298,14 @@
                                     <ToggleButton x:Name="DisplayBothButton" Padding="10,4" MinWidth="56" Click="DisplayBoth_Click"
                                                   loc:Localize.Content="İkisi" loc:Localize.AutomationName="İkisi" />
                                     <Border Width="1" Margin="4,4" Background="#40FFFFFF" />
+                                    <Button x:Name="TracksButton" Padding="8,4" Visibility="Collapsed"
+                                            loc:Localize.ToolTip="Ses ve altyazı parçaları"
+                                            loc:Localize.AutomationName="Ses ve altyazı parçaları">
+                                        <FontIcon Glyph="&#xE7F0;" FontSize="14" />
+                                        <Button.Flyout>
+                                            <MenuFlyout x:Name="TracksFlyout" Placement="BottomEdgeAlignedRight" Opening="TracksFlyout_Opening" Closed="TracksFlyout_Closed" />
+                                        </Button.Flyout>
+                                    </Button>
                                     <ToggleButton x:Name="PlayerExplorerButton" Padding="8,4" Click="PlayerExplorer_Click"
                                                   loc:Localize.ToolTip="Dosya Gezgini kenar çubuğunu göster / gizle (Ctrl+B)"
                                                   loc:Localize.AutomationName="Dosya Gezgini">
@@ -315,7 +333,7 @@
                                     </ToggleButton>
                                 </StackPanel>
                             </Border>
-                        </Grid>
+                        </loc:PlayerSurface>
                     </Border>
 
                     <loc:SplitterHandle x:Name="Splitter" Grid.Row="1" Grid.ColumnSpan="3">

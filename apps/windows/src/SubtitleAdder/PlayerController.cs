@@ -5,6 +5,7 @@ using SubtitleAdder.EngineKit;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Streams;
+using static SubtitleAdder.Core.Strings;
 
 namespace SubtitleAdder;
 
@@ -13,6 +14,8 @@ namespace SubtitleAdder;
 /// line currently playing. MediaPlayer events arrive on worker threads; everything here is marshalled to the UI thread.
 /// Uses <see cref="BufferedVideoStream"/> (chunked 8 MB sequential read-ahead RAM cache) so mechanical HDDs are not
 /// thrashed by continuous small random reads and video switching/seeking responds instantaneously.
+/// A file Media Foundation can't play (or only without its picture or sound) plays from a copy the engine makes
+/// (<see cref="PreviewConversion"/>); to everyone else the opened file stays the one that plays.
 /// </summary>
 public sealed class PlayerController : IDisposable
 {
@@ -21,7 +24,9 @@ public sealed class PlayerController : IDisposable
     private readonly SemaphoreSlim _sourceGate = new(1, 1);
     private readonly PlayerSessionGate _sessionGate = new();
     private IReadOnlyList<Sentence> _sentences = [];
+    private readonly PreviewConversion _conversion;
     private MediaSource? _source;                   // disposed when replaced so the old file is not kept open
+    private MediaPlaybackItem? _item;               // what the player plays of it: gives access to its tracks
     private IRandomAccessStream? _randomAccessStream;
     private BufferedVideoStream? _bufferedStream;   // 8 MB chunked RAM read-ahead cache
     private volatile bool _mediaReady;
@@ -30,10 +35,21 @@ public sealed class PlayerController : IDisposable
     private string? _currentPath;
     private double? _seekWhenReady;
     private bool _autoPlayWhenReady;
+    private bool _playsCopy;                        // the current source is the engine's copy of _currentPath
+    private bool _heldForCopy;                      // the file is open, but waits because it has no picture
+    private string? _failure;                       // why the file itself does not play, while a copy is made
+    private AudioChoice? _wantedAudio;
+    private AudioChoice? _playingAudio;             // the choice that is really in effect
 
-    public PlayerController(DispatcherQueue queue)
+    /// <param name="queue">The UI thread's queue; the controller must be created on that thread.</param>
+    /// <param name="engine">The engine that makes copies of files Media Foundation can't play.</param>
+    public PlayerController(DispatcherQueue queue, Func<IEngineClient?> engine)
     {
         _queue = queue;
+        _conversion = new PreviewConversion(engine, new SynchronizationContextDispatcher());
+        _conversion.Changed += () => PreparingChanged?.Invoke();
+        _conversion.Ready += OnCopyReady;
+        _conversion.Failed += OnCopyFailed;
         Player.AutoPlay = false;
         Player.MediaOpened += (_, _) =>
         {
@@ -45,20 +61,7 @@ public sealed class PlayerController : IDisposable
                 {
                     return;
                 }
-                _mediaReady = true;
-                UpdateVideoSize();
-                if (_seekWhenReady is { } target)
-                {
-                    _seekWhenReady = null;
-                    Seek(target);
-                }
-                if (_autoPlayWhenReady)
-                {
-                    _autoPlayWhenReady = false;
-                    Player.Play();
-                    IsPlaying = true;
-                }
-                Tick();
+                OnOpened();
             });
         };
         Player.MediaFailed += (sender, e) =>
@@ -74,6 +77,8 @@ public sealed class PlayerController : IDisposable
                 {
                     return;
                 }
+                var wasPlaying = HasMedia ? IsPlaying : _autoPlayWhenReady;
+                var position = _seekWhenReady ?? CurrentTime;
                 _mediaReady = false;
                 IsPlaying = false;
                 Ticked?.Invoke();
@@ -85,6 +90,15 @@ public sealed class PlayerController : IDisposable
                         : $"{err} (0x{extErr?.HResult ?? 0:X8})";
                 // The plaintext log never names the video (no path, no file name): that would be a viewing record.
                 DiagnosticLog.Write("Player", $"MediaFailed gen={eventToken.Generation}: {details}");
+                if (!_playsCopy && err != MediaPlayerError.NetworkError && _conversion.CanStart)
+                {
+                    _failure = details;
+                    _seekWhenReady = position > 0 ? position : null;
+                    _autoPlayWhenReady = IsPlaying = wasPlaying;
+                    _conversion.Start(_wantedAudio?.Index);
+                    Ticked?.Invoke();
+                    return;
+                }
                 Failed?.Invoke(details);
             });
         };
@@ -131,27 +145,204 @@ public sealed class PlayerController : IDisposable
     public event Action<string>? Failed;
     public event Action? PlayEmptyRequested;
 
-    public void Load(string? path, bool autoPlay = false)
+    /// <summary>The engine is making a copy to play (<see cref="CancelPreparing"/> stops it).</summary>
+    public bool IsPreparing => _conversion.IsPreparing;
+    public event Action? PreparingChanged;
+
+    /// <summary>The audio track that plays without a choice: its position, and the length of the list it is a position in
+    /// (<c>null</c>: the file's own).</summary>
+    public event Action<int, int?>? PlayingAudioChanged;
+
+    /// <summary>The wanted audio track can't be played; the first argument is the choice still in effect, the second why
+    /// (<c>null</c>: the user did not want to wait).</summary>
+    public event Action<AudioChoice?, string?>? AudioRejected;
+
+    /// <summary>Opens a file (or none), with the audio track the user chose for it earlier, if any.</summary>
+    public void Load(string? path, bool autoPlay = false, AudioChoice? audio = null)
     {
-        var generation = _sessionGate.BeginLoad();
+        _conversion.Reset(path);
         _currentPath = path;
-        _mediaReady = false;
-        _timeline.Reset();
-        _seekWhenReady = null;
-        _autoPlayWhenReady = path is not null && autoPlay;
-        IsPlaying = _autoPlayWhenReady;
-        Ticked?.Invoke();
+        _wantedAudio = audio;
+        _playingAudio = null;
+        _heldForCopy = false;
+        _failure = null;
         // Don't use the old video's aspect ratio until the new size arrives.
         VideoSize = (16, 9);
         VideoSizeChanged?.Invoke();
+        if (path is not null && NativePlayback.IsMistakenForAnother(path) && _conversion.CanStart)
+        {
+            Open(null, isCopy: false, autoPlay: false, position: 0);
+            _autoPlayWhenReady = IsPlaying = autoPlay;
+            _conversion.Start(audio?.Index);
+            return;
+        }
+        Open(path, isCopy: false, autoPlay, position: 0);
+    }
+
+    /// <summary>Makes <paramref name="path"/> (the opened file, its copy, or nothing) what the player plays.</summary>
+    private void Open(string? path, bool isCopy, bool autoPlay, double position)
+    {
+        var generation = _sessionGate.BeginLoad();
+        _playsCopy = isCopy;
+        _heldForCopy = false;
+        _mediaReady = false;
+        _timeline.Reset();
+        _seekWhenReady = position > 0 ? _timeline.Seek(position, DateTimeOffset.UtcNow) : null;
+        _autoPlayWhenReady = path is not null && autoPlay;
+        IsPlaying = _autoPlayWhenReady;
+        Ticked?.Invoke();
         UpdateActive();
 
         // Run Media Foundation source swap and RAM read-ahead stream creation off the UI thread
         // so switching videos in the left sidebar responds instantaneously.
-        _ = Task.Run(() => SwitchSourceAsync(path, generation));
+        _ = Task.Run(() => SwitchSourceAsync(path, isCopy, generation));
     }
 
-    private async Task SwitchSourceAsync(string? path, int generation)
+    /// <summary>Media Foundation opened the source: starts it, unless a part of the file does not play and a copy is needed.</summary>
+    private void OnOpened()
+    {
+        var gap = _playsCopy || !_conversion.CanStart
+            ? PlaybackGap.None
+            : NativePlayback.Gap(_currentPath!, Decodes(_item?.VideoTracks), Decodes(_item?.AudioTracks));
+        if (gap == PlaybackGap.Picture)
+        {
+            DiagnosticLog.Write("Player", "No decoder for the picture: playing a copy");
+            _heldForCopy = true;
+            Player.Pause();
+            UpdateVideoSize();
+            _conversion.Start(_wantedAudio?.Index);
+            return;
+        }
+        Begin();
+        // Without its sound the video is still worth watching while the copy is made.
+        if (gap == PlaybackGap.Sound && _wantedAudio is null) _conversion.Start(null);
+        else ApplyAudio();
+    }
+
+    /// <summary>The opened source goes: to the position and into the state asked for while it was not ready.</summary>
+    private void Begin()
+    {
+        _heldForCopy = false;
+        _mediaReady = true;
+        UpdateVideoSize();
+        if (_seekWhenReady is { } target)
+        {
+            _seekWhenReady = null;
+            Seek(target);
+        }
+        if (_autoPlayWhenReady)
+        {
+            _autoPlayWhenReady = false;
+            Player.Play();
+            IsPlaying = true;
+        }
+        Tick();
+    }
+
+    /// <summary>Whether the selected track of a list has a decoder; <c>null</c> without one.</summary>
+    private static bool? Decodes(MediaPlaybackVideoTrackList? tracks) =>
+        tracks is { Count: > 0 } && tracks.SelectedIndex >= 0 ? HasDecoder(tracks[tracks.SelectedIndex].SupportInfo.DecoderStatus) : null;
+
+    private static bool? Decodes(MediaPlaybackAudioTrackList? tracks) =>
+        tracks is { Count: > 0 } && tracks.SelectedIndex >= 0 ? HasDecoder(tracks[tracks.SelectedIndex].SupportInfo.DecoderStatus) : null;
+
+    private static bool HasDecoder(MediaDecoderStatus status) => status is MediaDecoderStatus.FullySupported or MediaDecoderStatus.Degraded;
+
+    // MARK: - Audio tracks
+
+    /// <summary>Plays another audio track of the file. The answer is <see cref="AudioRejected"/> when that is not possible.</summary>
+    public void SelectAudio(AudioChoice? choice)
+    {
+        if (_disposed || _wantedAudio == choice) return;
+        _wantedAudio = choice;
+        // Applied when the source opens.
+        if (_currentPath is null || (!HasMedia && !IsPreparing)) return;
+        ApplyAudio();
+    }
+
+    private void ApplyAudio()
+    {
+        // A copy made without a choice has the file's first audio track.
+        if (HasMedia && _playsCopy && (_wantedAudio?.Position ?? 0) == (_playingAudio?.Position ?? 0))
+        {
+            // It was just opened, or the user went back to the track it has.
+            _conversion.Cancel();
+            _playingAudio = _wantedAudio;
+            if (_wantedAudio is null) PlayingAudioChanged?.Invoke(0, null);
+            return;
+        }
+        // The copy has one audio track only, and what the player can't decode it can't switch to.
+        if (!SelectInFile()) _conversion.Start(_wantedAudio?.Index);
+    }
+
+    /// <summary>Switches the opened file itself to the wanted audio track, or reports the one it plays without a choice.</summary>
+    private bool SelectInFile()
+    {
+        if (!HasMedia || _playsCopy || _item?.AudioTracks is not { } tracks) return false;
+        if (_wantedAudio is not { } choice)
+        {
+            if (tracks.Count > 0) PlayingAudioChanged?.Invoke(tracks.SelectedIndex, tracks.Count);
+            return true;
+        }
+        if (tracks.Count != choice.Count || !HasDecoder(tracks[choice.Position].SupportInfo.DecoderStatus)) return false;
+        _conversion.Cancel();
+        tracks.SelectedIndex = choice.Position;
+        _playingAudio = choice;
+        return true;
+    }
+
+    // MARK: - The engine's copy
+
+    /// <summary>The user does not want to wait for the copy: the file plays as far as it can.</summary>
+    public void CancelPreparing()
+    {
+        if (!IsPreparing) return;
+        _conversion.Cancel();
+        LeavePreparing(null);
+    }
+
+    private void OnCopyReady(string path)
+    {
+        if (_disposed) return;
+        _playingAudio = _wantedAudio;
+        _failure = null;
+        Open(path, isCopy: true, autoPlay: HasMedia ? IsPlaying : _autoPlayWhenReady, position: HasMedia ? CurrentTime : _seekWhenReady ?? 0);
+    }
+
+    private void OnCopyFailed(string message)
+    {
+        if (_disposed) return;
+        // The engine's message can name the file; the log must not.
+        DiagnosticLog.Write("Player", "The engine could not make a copy");
+        LeavePreparing(message);
+    }
+
+    private void LeavePreparing(string? error)
+    {
+        if (HasMedia)
+        {
+            // What played goes on, with the audio it has.
+            _wantedAudio = _playingAudio;
+            AudioRejected?.Invoke(_playingAudio, error);
+            return;
+        }
+        if (_heldForCopy)
+        {
+            Begin();
+            if (!SelectInFile())
+            {
+                _wantedAudio = null;
+                AudioRejected?.Invoke(null, null);
+            }
+            if (error is not null) Failed?.Invoke(error);
+            return;
+        }
+        _autoPlayWhenReady = IsPlaying = false;
+        Ticked?.Invoke();
+        Failed?.Invoke(error ?? _failure ?? L("Bu biçim oynatılamıyor."));
+    }
+
+    private async Task SwitchSourceAsync(string? path, bool isCopy, int generation)
     {
         await _sourceGate.WaitAsync().ConfigureAwait(false);
         try
@@ -174,6 +365,7 @@ public sealed class PlayerController : IDisposable
             }
 
             MediaSource? newSource = null;
+            MediaPlaybackItem? newItem = null;
             IRandomAccessStream? newRandomStream = null;
             BufferedVideoStream? newBufferedStream = null;
 
@@ -183,7 +375,12 @@ public sealed class PlayerController : IDisposable
                 {
                     if (File.Exists(path))
                     {
-                        newBufferedStream = new BufferedVideoStream(path);
+                        // The copy must neither end up in the encrypted video cache nor outlive the player: Windows deletes
+                        // it with the last handle, also when the app is closed or crashes while it plays.
+                        newBufferedStream = isCopy
+                            ? new BufferedVideoStream(new FileStream(
+                                path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose))
+                            : new BufferedVideoStream(path);
                         newRandomStream = newBufferedStream.AsRandomAccessStream();
                         newSource = MediaSource.CreateFromStream(newRandomStream, BufferedVideoStream.GetMimeType(path));
                     }
@@ -207,9 +404,10 @@ public sealed class PlayerController : IDisposable
                     return;
                 }
 
+                newItem = new MediaPlaybackItem(newSource);
                 var boundSource = newSource;
                 var boundGen = generation;
-                var boundToken = _sessionGate.CreateBoundToken(boundGen, boundSource);
+                var boundToken = _sessionGate.CreateBoundToken(boundGen, newItem);
                 boundSource.StateChanged += (_, args) =>
                 {
                     if (args.NewState == MediaSourceState.Opened)
@@ -259,6 +457,7 @@ public sealed class PlayerController : IDisposable
                     oldRandomToDispose = _randomAccessStream;
                     oldBufferedToDispose = _bufferedStream;
                     _source = newSource;
+                    _item = newItem;
                     _randomAccessStream = newRandomStream;
                     _bufferedStream = newBufferedStream;
 
@@ -268,9 +467,9 @@ public sealed class PlayerController : IDisposable
                         Player.Pause();
                         Player.Source = null;
 
-                        if (newSource is not null && _sessionGate.TryActivateSource(generation, newSource))
+                        if (newItem is not null && _sessionGate.TryActivateSource(generation, newItem))
                         {
-                            Player.Source = newSource;
+                            Player.Source = newItem;
                             if (_autoPlayWhenReady)
                             {
                                 Player.Play();
@@ -342,7 +541,11 @@ public sealed class PlayerController : IDisposable
             {
                 _autoPlayWhenReady = !_autoPlayWhenReady;
                 IsPlaying = _autoPlayWhenReady;
-                if (_autoPlayWhenReady)
+                if (IsPreparing)
+                {
+                    // Only noted: a file without its picture may be open meanwhile.
+                }
+                else if (_autoPlayWhenReady)
                 {
                     try { Player.Play(); } catch { }
                 }
@@ -430,6 +633,7 @@ public sealed class PlayerController : IDisposable
         _sessionGate.BeginLoad();
         _sessionGate.ClearActiveSource();
         _timer.Stop();
+        _conversion.Dispose();
         var player = Player;
         // Media Foundation pipeline/decoder teardown can block for up to a second on the UI thread;
         // dispose the agile WinRT MediaPlayer, MediaSource, and RAM cache stream on the thread pool after detaching from XAML.
@@ -442,6 +646,7 @@ public sealed class PlayerController : IDisposable
                 var randomStream = _randomAccessStream;
                 var bufferedStream = _bufferedStream;
                 _source = null;
+                _item = null;
                 _randomAccessStream = null;
                 _bufferedStream = null;
                 player.Pause();

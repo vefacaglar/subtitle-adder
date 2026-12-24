@@ -25,12 +25,6 @@ namespace SubtitleAdder;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
-    private static readonly string[] VideoTypes =
-    [
-        ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".flv",
-        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
-    ];
-
     private readonly PlayerController _player;
     private readonly Dictionary<(int Speaker, bool Dark), Brush> _speakerBrushes = [];
     private bool _syncing;
@@ -46,10 +40,10 @@ public sealed partial class MainWindow : Window
     private bool _isSideBySide;
     private bool _isTheaterMode;
     private bool _isFullScreen;
-    private bool _pointerOverPlayer;
     private bool _isEditorHidden;
-    private bool _pointerOverDisplayPicker;
-    private bool _hudIdleHidden;
+    private readonly PlayerHud _hud = new();
+    private bool _tracksMenuOpen;
+    private IReadOnlyList<SubtitlePicture> _shownPictures = [];
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hudHideTimer;
     private CancellationTokenSource? _videoOpenedDebounceCts;
     private LocalizedMessage? _shownError;
@@ -66,12 +60,20 @@ public sealed partial class MainWindow : Window
         };
         WindowChrome.Setup(this, Root, AppTitleBar, minWidth: 760, minHeight: 580, defaultWidth: 1240, defaultHeight: 840, sizeKey: "mainWindow");
 
-        _player = new PlayerController(DispatcherQueue);
+        _player = new PlayerController(DispatcherQueue, () => Vm.Catalog.Engine);
         PlayerElement.SetMediaPlayer(_player.Player);
         _player.ActiveChanged += OnActiveChanged;
         _player.VideoSizeChanged += UpdateOverlay;
+        _player.PreparingChanged += () =>
+        {
+            PreparingRing.IsActive = _player.IsPreparing;
+            PreparingPanel.Visibility = _player.IsPreparing ? Visibility.Visible : Visibility.Collapsed;
+        };
+        _player.PlayingAudioChanged += Vm.SetPlayingAudio;
+        _player.AudioRejected += Vm.AudioTrackRejected;
         _player.Ticked += () =>
         {
+            UpdatePictures();
             SplitButton.IsEnabled = Vm.CanSplitSelected(_player.CurrentTime);
             PreviewControls.Synchronize(_player.CurrentTime, _player.Duration, _player.IsPlaying, _player.IsMuted, _player.Volume, _player.BufferedRatio);
             if (_player.IsPlaying && _player.Duration > 0 && Math.Abs(_player.CurrentTime - _lastProgressRecordedTime) >= 5.0)
@@ -85,7 +87,11 @@ public sealed partial class MainWindow : Window
         PreviewControls.PlayPauseRequested += _player.TogglePlayback;
         PreviewControls.MuteToggleRequested += _player.ToggleMute;
         PreviewControls.VolumeRequested += _player.SetVolume;
-        PreviewControls.InteractionChanged += UpdatePreviewControlVisibility;
+        PreviewControls.InteractionChanged += () =>
+        {
+            UpdatePreviewControlVisibility();
+            RestartHudHideTimer();
+        };
         _player.PlayEmptyRequested += () =>
         {
             var candidate = Vm.Video
@@ -99,7 +105,7 @@ public sealed partial class MainWindow : Window
                 {
                     Vm.OpenVideo(candidate);
                 }
-                _player.Load(candidate, autoPlay: true);
+                _player.Load(candidate, autoPlay: true, Vm.AudioChoice);
             }
         };
         _player.Failed += message => ShowSaveError(() => L("Video oynatılamadı: %@", message));
@@ -134,11 +140,8 @@ public sealed partial class MainWindow : Window
         _hudHideTimer.IsRepeating = false;
         _hudHideTimer.Tick += (_, _) =>
         {
-            if (_player.IsPlaying && !PreviewControls.IsInteracting && !_pointerOverDisplayPicker)
-            {
-                _hudIdleHidden = true;
-                UpdatePreviewControlVisibility();
-            }
+            _hud.Idle();
+            UpdatePreviewControlVisibility();
         };
         ApplyWorkspaceLayout();
         PlatformHubView.SetActiveTab(_activeTab == WorkspaceTab.Platform);
@@ -158,6 +161,7 @@ public sealed partial class MainWindow : Window
         GenerateAndTranslateButton.IsEnabled = !Vm.IsWorking;
         Vm.GenerateAndTranslateCommand.CanExecuteChanged += (_, _) => GenerateAndTranslateButton.IsEnabled = !Vm.IsWorking;
         Vm.PropertyChanged += OnViewModelChanged;
+        Vm.TrackFailed += OnTrackFailed;
         // A login while a video is open makes that video the active one for likes, ratings and lists (its playback
         // before the login is not recorded).
         PlatformVm.OpenVideoProvider = () => Vm.Video;
@@ -176,6 +180,7 @@ public sealed partial class MainWindow : Window
         {
             PlatformVm.OpenVideoProvider = null;
             Vm.PropertyChanged -= OnViewModelChanged;
+            Vm.TrackFailed -= OnTrackFailed;
             Vm.Catalog.PropertyChanged -= OnCatalogChanged;
             App.Current.Appearance.PropertyChanged -= OnAppearanceChanged;
             // Detach the XAML surface first so window destruction never waits on Media Foundation teardown.
@@ -241,6 +246,19 @@ public sealed partial class MainWindow : Window
                 UpdatePickers();
                 UpdateOverlay();
                 break;
+            case nameof(SubtitleViewModel.TrackMenu):
+                UpdateTracksMenu();
+                UpdatePictures();
+                break;
+            case nameof(SubtitleViewModel.HasTrackChoices):
+                TracksButton.Visibility = Vm.HasTrackChoices ? Visibility.Visible : Visibility.Collapsed;
+                break;
+            case nameof(SubtitleViewModel.AudioChoice):
+                _player.SelectAudio(Vm.AudioChoice);
+                break;
+            case nameof(SubtitleViewModel.IsTrackFillingLines):
+                UpdateStatus();
+                break;
             case nameof(SubtitleViewModel.CanUndo) or nameof(SubtitleViewModel.UndoTitle) or nameof(SubtitleViewModel.RedoTitle):
                 UpdateUndoTips();
                 break;
@@ -279,14 +297,17 @@ public sealed partial class MainWindow : Window
         SyncRows();
         SyncPlaylistRows();
         UpdateOverlay();
+        UpdateTracksMenu();
         UpdateCompactLabels();
     }
+
+    private void OnTrackFailed(LocalizedMessage message) => ShowSaveError(() => message.Text);
 
     private void OnVideoChanged()
     {
         var currentVideo = Vm.Video;
         _saveError = null;
-        _player.Load(currentVideo, autoPlay: Vm.AutoPlayVideo);
+        _player.Load(currentVideo, autoPlay: Vm.AutoPlayVideo, Vm.AudioChoice);
         FileExplorerPane.ActiveVideoPath = currentVideo;
         Title = Vm.WindowTitle;
         TitleFile.Text = currentVideo is null ? "" : "— " + Vm.WindowTitle;
@@ -622,7 +643,10 @@ public sealed partial class MainWindow : Window
         {
             // Ignore presenter switch errors on unsupported shells.
         }
+        _hud.IsFullScreen = fullScreen;
         ApplyWorkspaceLayout();
+        UpdatePreviewControlVisibility();
+        RestartHudHideTimer();
     }
 
     private void ApplyWorkspaceLayout()
@@ -1080,7 +1104,7 @@ public sealed partial class MainWindow : Window
     private void TranslateSelected_Click(object sender, RoutedEventArgs e)
     {
         Vm.FinishEditing();
-        Vm.TranslateSelected();
+        Vm.TranslateLines(selectedOnly: true);
     }
 
     private void StartMinus_Click(object sender, RoutedEventArgs e) => Vm.Nudge(TimingEdge.Start, -SentenceEditing.NudgeStep);
@@ -1124,8 +1148,8 @@ public sealed partial class MainWindow : Window
 
     private void PlayerGrid_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        _pointerOverPlayer = true;
-        RevealPlayerHudBriefly();
+        var position = e.GetCurrentPoint(PlayerGrid).Position;
+        if (_hud.PointerMoved(position.X, position.Y)) RevealPlayerHudBriefly();
     }
 
     private void PlayerGrid_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -1141,19 +1165,19 @@ public sealed partial class MainWindow : Window
 
     private void DisplayPicker_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        _pointerOverDisplayPicker = true;
+        _hud.PanelEntered();
         RevealPlayerHudBriefly();
     }
 
     private void DisplayPicker_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _pointerOverDisplayPicker = false;
+        _hud.PanelExited();
         RestartHudHideTimer();
     }
 
     private void RevealPlayerHudBriefly()
     {
-        _hudIdleHidden = false;
+        _hud.KeyPressed();
         UpdatePreviewControlVisibility();
         RestartHudHideTimer();
     }
@@ -1161,36 +1185,125 @@ public sealed partial class MainWindow : Window
     private void RestartHudHideTimer()
     {
         _hudHideTimer.Stop();
-        if (_pointerOverPlayer && !PreviewControls.IsInteracting && !_pointerOverDisplayPicker)
-        {
-            _hudHideTimer.Start();
-        }
+        if (_hud.WantsIdleTimer) _hudHideTimer.Start();
     }
 
-    private void PlayerGrid_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        _pointerOverPlayer = true;
-        RevealPlayerHudBriefly();
-        UpdatePreviewControlVisibility();
-    }
+    private void PlayerGrid_PointerEntered(object sender, PointerRoutedEventArgs e) => PlayerGrid_PointerMoved(sender, e);
 
     private void PlayerGrid_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _pointerOverPlayer = false;
+        _hud.PointerExited();
         _hudHideTimer.Stop();
-        _hudIdleHidden = false;
         UpdatePreviewControlVisibility();
     }
 
     private void UpdatePreviewControlVisibility()
     {
-        var visible = (_pointerOverPlayer && !_hudIdleHidden) || PreviewControls.IsInteracting || _pointerOverDisplayPicker;
-        var pickerVisible = visible || !_player.IsPlaying;
+        var started = _player.IsPlaying && !_hud.IsPlaying;
+        _hud.IsPlaying = _player.IsPlaying;
+        _hud.IsInteracting = PreviewControls.IsInteracting || _tracksMenuOpen;
+        // The delay may have passed while the video was paused.
+        if (started) RestartHudHideTimer();
+        var pickerVisible = _hud.ShowsPanels;
         DisplayPicker.Opacity = pickerVisible ? 1.0 : 0.0;
         DisplayPicker.IsHitTestVisible = pickerVisible;
         PlayerEngagementBar.Opacity = pickerVisible ? 1.0 : 0.0;
         PlayerEngagementBar.IsHitTestVisible = pickerVisible;
-        PreviewControls.SetVisible(visible);
+        PreviewControls.SetVisible(_hud.ShowsTransport);
+        PlayerGrid.HidesPointer = _hud.HidesPointer;
+    }
+
+    // MARK: - Audio and subtitle tracks of the video
+
+    private void CancelPreparing_Click(object sender, RoutedEventArgs e) => _player.CancelPreparing();
+
+    private void TracksFlyout_Opening(object? sender, object e)
+    {
+        _tracksMenuOpen = true;
+        UpdatePreviewControlVisibility();
+        UpdateTracksMenu();
+    }
+
+    private void TracksFlyout_Closed(object? sender, object e)
+    {
+        _tracksMenuOpen = false;
+        UpdatePreviewControlVisibility();
+        RestartHudHideTimer();
+    }
+
+    /// <summary>
+    /// Fills the open track menu. While it stays open (a track is being read) the entries are updated in place, so the menu
+    /// neither closes nor loses the focused entry.
+    /// </summary>
+    private void UpdateTracksMenu()
+    {
+        TracksButton.Visibility = Vm.HasTrackChoices ? Visibility.Visible : Visibility.Collapsed;
+        if (!_tracksMenuOpen) return;
+        var menu = Vm.TrackMenu;
+        var entries = menu.Audio.Select(item => (Item: item, Group: "audioTrack"))
+            .Concat(menu.Subtitles.Select(item => (Item: item, Group: "subtitleTrack"))).ToList();
+        var shown = TracksFlyout.Items.OfType<RadioMenuFlyoutItem>().ToList();
+        if (!shown.Select(i => i.Tag).SequenceEqual(entries.Select(entry => (object)entry.Item.Choice)))
+        {
+            TracksFlyout.Items.Clear();
+            shown.Clear();
+            AddSection(L("Ses"), menu.Audio, "audioTrack");
+            AddSection(L("Videodaki altyazılar"), menu.Subtitles, "subtitleTrack");
+        }
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var item = entries[i].Item;
+            shown[i].Text = item.Label;
+            shown[i].KeyboardAcceleratorTextOverride = item.Hint;
+            shown[i].IsEnabled = item.Enabled;
+            shown[i].IsChecked = item.Active;
+        }
+
+        void AddSection(string title, IReadOnlyList<TrackItem> items, string group)
+        {
+            if (items.Count == 0) return;
+            if (TracksFlyout.Items.Count > 0) TracksFlyout.Items.Add(new MenuFlyoutSeparator());
+            TracksFlyout.Items.Add(new MenuFlyoutItem { Text = title, IsEnabled = false });
+            foreach (var item in items)
+            {
+                var entry = new RadioMenuFlyoutItem { GroupName = group, Tag = item.Choice };
+                entry.Click += (_, _) => Vm.ChooseTrack(item.Choice);
+                TracksFlyout.Items.Add(entry);
+                shown.Add(entry);
+            }
+        }
+    }
+
+    /// <summary>Shows the pictures of the video's picture subtitle track that are due now.</summary>
+    private void UpdatePictures()
+    {
+        var pictures = Vm.PicturesAt(_player.CurrentTime);
+        if (ReferenceEquals(pictures, _shownPictures) || (pictures.Count == 0 && _shownPictures.Count == 0)) return;
+        _shownPictures = pictures;
+        PictureOverlay.Children.Clear();
+        foreach (var picture in pictures)
+        {
+            PictureOverlay.Children.Add(new Image
+            {
+                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(picture.File)),
+                Stretch = Stretch.Fill,
+            });
+        }
+        PlacePictures();
+    }
+
+    private void PlacePictures()
+    {
+        var (videoWidth, videoHeight) = _player.VideoSize;
+        var places = PicturePlacement.Place(_shownPictures, PlayerGrid.ActualWidth, PlayerGrid.ActualHeight, videoWidth, videoHeight);
+        for (var i = 0; i < places.Count; i++)
+        {
+            var image = (Image)PictureOverlay.Children[i];
+            image.Width = places[i].Width;
+            image.Height = places[i].Height;
+            Canvas.SetLeft(image, places[i].X);
+            Canvas.SetTop(image, places[i].Y);
+        }
     }
 
     private void UpdateOverlay()
@@ -1215,6 +1328,7 @@ public sealed partial class MainWindow : Window
             ? OverlayText.Compose(Vm.Sentences, Vm.Translations, Vm.DisplayMode, id)
             : null;
         Overlay.Update(text, App.Current.Appearance.Style, height);
+        PlacePictures();
     }
 
     // MARK: - Open, export, settings
@@ -1230,7 +1344,7 @@ public sealed partial class MainWindow : Window
             SuggestedStartLocation = PickerLocationId.VideosLibrary,
             ViewMode = PickerViewMode.Thumbnail,
         };
-        foreach (var type in VideoTypes) picker.FileTypeFilter.Add(type);
+        foreach (var type in MediaFileTypes.All) picker.FileTypeFilter.Add(type);
         var result = await picker.PickSingleFileAsync();
         if (result?.Path is { Length: > 0 } path) Vm.OpenVideo(path);
     }
@@ -1322,7 +1436,7 @@ public sealed partial class MainWindow : Window
     private void Translate_Click(object sender, RoutedEventArgs e)
     {
         Vm.FinishEditing();
-        Vm.Translate();
+        Vm.TranslateLines();
     }
 
     private void Undo_Click(object sender, RoutedEventArgs e) => Vm.Undo();
@@ -1447,7 +1561,7 @@ public sealed partial class MainWindow : Window
             SuggestedStartLocation = PickerLocationId.VideosLibrary,
             ViewMode = PickerViewMode.List,
         };
-        foreach (var type in VideoTypes) picker.FileTypeFilter.Add(type);
+        foreach (var type in MediaFileTypes.All) picker.FileTypeFilter.Add(type);
         var results = await picker.PickMultipleFilesAsync();
         if (results is { Count: > 0 })
         {

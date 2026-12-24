@@ -75,7 +75,7 @@ public sealed partial class SubtitleViewModel
 
     private MediaTracks _tracks = MediaTracks.Empty;
     private CancellationTokenSource? _tracksCancellation;
-    private (int Position, int Count)? _playingAudio;
+    private (int Position, int? Count)? _playingAudio;
     private TextRead? _textRead;
     private PictureTrack? _pictureTrack;
 
@@ -134,9 +134,10 @@ public sealed partial class SubtitleViewModel
 
     /// <summary>
     /// The player opened the video and plays the audio track at this position of its own list of <paramref name="count"/>
-    /// tracks. A list of another length than the file's can't be matched by position, so what plays is not known then.
+    /// tracks. A list of another length than the file's can't be matched by position, so what plays is not known then;
+    /// without a count the position is the file's.
     /// </summary>
-    public void SetPlayingAudio(int position, int count)
+    public void SetPlayingAudio(int position, int? count)
     {
         _playingAudio = (position, count);
         NotePlayingAudio();
@@ -146,7 +147,7 @@ public sealed partial class SubtitleViewModel
     private void NotePlayingAudio()
     {
         if (_playingAudio is not { } playing || _tracks.Audio.Count == 0) return;
-        GetOrCreateSession(_video).PlayingAudioTrack = playing.Count == _tracks.Audio.Count && _tracks.Audio.Count > 1
+        GetOrCreateSession(_video).PlayingAudioTrack = (playing.Count ?? _tracks.Audio.Count) == _tracks.Audio.Count && _tracks.Audio.Count > 1
             ? _tracks.Audio.ElementAtOrDefault(playing.Position)?.Index
             : null;
     }
