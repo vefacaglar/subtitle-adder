@@ -182,6 +182,38 @@ public sealed class ProviderKeyAddressTests : IDisposable
         Assert.DoesNotContain("keyBaseUrl", File.ReadAllText(_providersPath));
     }
 
+    /// <summary>The encrypted store can never be used here, so the plain text in the file is the only copy of the key.</summary>
+    [Fact]
+    public void APlaintextKeyThatCannotBeEncryptedStaysInTheFileWhenTheAddressChanges()
+    {
+        var (first, _) = Start();
+        var a = first.AddProvider("lan", baseUrl: ServerA, apiKey: KeyA, model: "model-a");
+        File.WriteAllBytes(_dataKeyPath, [1, 2, 3]);
+        var json = File.ReadAllText(_providersPath);
+        Assert.Contains("\"apiKey\": \"\"", json);
+        File.WriteAllText(_providersPath, json.Replace("\"apiKey\": \"\"", $"\"apiKey\": \"{KeyA}\""));
+
+        var (manager, viewModel) = Start();
+        AssertEngineUses(ServerA, KeyA);
+        foreach (var typed in new[] { "http://192.168.1.2", ServerB })
+        {
+            viewModel.ExternalLlmUrl = typed;
+            manager.SyncFromLegacyLanSettings(viewModel);
+            Assert.Equal(("", ApiKeyStatus.Withheld), (Get(manager, a.Id).ApiKey, Get(manager, a.Id).KeyStatus));
+            AssertEngineUses(typed, null);
+            Assert.Contains(KeyA, File.ReadAllText(_providersPath));
+        }
+
+        // The next session does not use it for the new server either, and it works again at its own.
+        var (next, nextViewModel) = Start();
+        AssertEngineUses(ServerB, null);
+        nextViewModel.ExternalLlmUrl = ServerA;
+        next.SyncFromLegacyLanSettings(nextViewModel);
+        AssertEngineUses(ServerA, KeyA);
+        Assert.Equal(ApiKeyStatus.PlaintextOnDisk, Get(next, a.Id).KeyStatus);
+        Assert.DoesNotContain("keyBaseUrl", File.ReadAllText(_providersPath));
+    }
+
     [Fact]
     public void APlaintextKeyOfAnEarlierVersionIsWithheldNotLost()
     {

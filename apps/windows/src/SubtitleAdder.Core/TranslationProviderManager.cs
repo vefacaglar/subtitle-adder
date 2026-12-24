@@ -70,6 +70,12 @@ public sealed record TranslationProviderProfile
     [JsonIgnore]
     public ApiKeyStatus KeyStatus { get; init; }
 
+    /// <summary>
+    /// A withheld key that could not be encrypted yet: it exists only as the plain text of an earlier version, so it stays in
+    /// the file, bound to <see cref="KeyBaseUrl"/>, and is not used.
+    /// </summary>
+    internal string? WithheldPlaintext { get; init; }
+
     [JsonIgnore]
     public string PresetName => TranslationProviderManager.GetPreset(PresetId).Name;
 
@@ -373,7 +379,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 AsyncTranslation = asyncTranslation,
             };
             if (apiKey?.Trim() is { } entered && entered != next.ApiKey)
-                next = next with { ApiKey = entered, KeyStatus = ApiKeyStatus.NotSaved };
+                next = next with { ApiKey = entered, WithheldPlaintext = null, KeyStatus = ApiKeyStatus.NotSaved };
             _providers[index] = next;
             if (_lanSectionProviderId == id) _lanSectionProviderId = null;
             if (SaveToDiskLocked()) RemoveWithheldKeyLocked(id);
@@ -564,9 +570,15 @@ public sealed partial class TranslationProviderManager : ObservableObject
     private TranslationProviderProfile MoveTo(TranslationProviderProfile provider, string baseUrl)
     {
         var moved = provider with { BaseUrl = baseUrl };
+        if (provider.WithheldPlaintext is { } plaintext)
+        {
+            return StoredKeyBinding(provider, baseUrl) is null
+                ? EncryptPlaintextKey(moved with { ApiKey = plaintext, WithheldPlaintext = null, KeyBaseUrl = null })
+                : moved;
+        }
         if (provider.KeyStatus != ApiKeyStatus.Withheld && KeyMayFollow(provider.BaseUrl, baseUrl)) return moved;
-        // The next save takes a plain-text key out of the file, so it goes to the encrypted store first.
-        if (provider.KeyStatus == ApiKeyStatus.PlaintextOnDisk) EncryptPlaintextKey(provider);
+        if (provider.KeyStatus == ApiKeyStatus.PlaintextOnDisk)
+            return WithholdPlaintext(moved with { KeyBaseUrl = StoredKeyBinding(provider, baseUrl) }, provider.ApiKey);
         if (provider is { KeyStatus: ApiKeyStatus.Stored, ApiKey.Length: 0 }) return moved;
         return ReadKey(moved with { KeyBaseUrl = StoredKeyBinding(provider, baseUrl) });
     }
@@ -587,7 +599,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         var index = _providers.FindIndex(p => p.Id == id);
         if (index < 0 || _providers[index].KeyStatus != ApiKeyStatus.Withheld) return;
         if (!_keys.TryRead(id, out _) || !_keys.Remove(id)) return;
-        _providers[index] = _providers[index] with { KeyBaseUrl = null, KeyStatus = ApiKeyStatus.Stored };
+        _providers[index] = _providers[index] with { KeyBaseUrl = null, WithheldPlaintext = null, KeyStatus = ApiKeyStatus.Stored };
         SaveToDiskLocked();
     }
 
@@ -1207,7 +1219,12 @@ public sealed partial class TranslationProviderManager : ObservableObject
                 Model = saved.Model ?? "",
                 DiscoveredModels = saved.DiscoveredModels ?? [],
             };
-            if (provider.ApiKey.Length > 0)
+            if (provider.ApiKey.Length > 0 && provider.KeyBaseUrl is { } boundTo && !KeyMayFollow(boundTo, provider.BaseUrl))
+            {
+                provider = WithholdPlaintext(provider, provider.ApiKey);
+                keysMoved |= provider.WithheldPlaintext is null;
+            }
+            else if (provider.ApiKey.Length > 0)
             {
                 provider = EncryptPlaintextKey(provider);
                 keysMoved |= provider.KeyStatus == ApiKeyStatus.Stored;
@@ -1245,6 +1262,14 @@ public sealed partial class TranslationProviderManager : ObservableObject
             ? provider with { KeyStatus = ApiKeyStatus.Stored, KeyBaseUrl = null }
             : provider with { KeyStatus = ApiKeyStatus.PlaintextOnDisk };
 
+    /// <summary>The same for a key of another server than the provider's address: whether it can be encrypted or not, it is not used.</summary>
+    private TranslationProviderProfile WithholdPlaintext(TranslationProviderProfile provider, string key) => provider with
+    {
+        ApiKey = "",
+        KeyStatus = ApiKeyStatus.Withheld,
+        WithheldPlaintext = _keys.Set(provider.Id, key, replaceUnreadable: false) ? null : key,
+    };
+
     /// <summary>
     /// Saves the providers and then the entered keys, in this order: a new key must never be stored while the file still
     /// names the server of the old one, where the next start would send it.
@@ -1260,6 +1285,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
             {
                 ApiKeyStatus.Unreadable => ReadKey(provider),
                 ApiKeyStatus.PlaintextOnDisk => EncryptPlaintextKey(provider),
+                ApiKeyStatus.Withheld when provider.WithheldPlaintext is { } plaintext => WithholdPlaintext(provider, plaintext),
                 _ => provider,
             };
         }
@@ -1281,7 +1307,7 @@ public sealed partial class TranslationProviderManager : ObservableObject
         var state = new PersistedState
         {
             ActiveProviderId = _activeProviderId,
-            Providers = [.. _providers.Select(p => p.KeyStatus == ApiKeyStatus.PlaintextOnDisk ? p : p with { ApiKey = "" })],
+            Providers = [.. _providers.Select(p => p.KeyStatus == ApiKeyStatus.PlaintextOnDisk ? p : p with { ApiKey = p.WithheldPlaintext ?? "" })],
         };
         return ProviderFiles.Write(FilePath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonOptions)));
     }
@@ -1318,7 +1344,10 @@ public sealed partial class TranslationProviderManager : ObservableObject
         if (provider.KeyStatus == ApiKeyStatus.NotSaved)
             return provider with { KeyBaseUrl = StoredKeyBinding(onDisk, provider.BaseUrl) };
         var moved = MoveTo(onDisk, provider.BaseUrl);
-        return provider with { ApiKey = moved.ApiKey, KeyStatus = moved.KeyStatus, KeyBaseUrl = moved.KeyBaseUrl };
+        return provider with
+        {
+            ApiKey = moved.ApiKey, KeyStatus = moved.KeyStatus, KeyBaseUrl = moved.KeyBaseUrl, WithheldPlaintext = moved.WithheldPlaintext,
+        };
     }
 
     /// <summary>Another window changed the providers. This arrives on the thread that reads the pipe between the windows.</summary>
