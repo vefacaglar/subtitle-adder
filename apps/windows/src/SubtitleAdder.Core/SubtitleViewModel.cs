@@ -1285,14 +1285,32 @@ public sealed partial class SubtitleViewModel : ObservableObject, IDisposable
         try
         {
             await File.WriteAllTextAsync(written, text, new System.Text.UTF8Encoding(false), token).ConfigureAwait(false);
-            File.Move(written, path, overwrite: true);
+            try
+            {
+                File.Move(written, path, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException && File.Exists(path))
+            {
+                // A program that has the old file open can forbid to replace it and still let others write into it.
+                WriteInto(path, text);
+            }
         }
-        catch
+        finally
         {
             DeleteQuietly(written);
-            throw;
         }
         return true;
+    }
+
+    /// <summary>Replaces what is in a file without emptying it first.</summary>
+    private static void WriteInto(string path, string text)
+    {
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes(text);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        // The room first: a full disk then fails while the old text is still there.
+        if (file.Length < bytes.Length) file.SetLength(bytes.Length);
+        file.Write(bytes);
+        file.SetLength(bytes.Length);
     }
 
     // MARK: - Commands

@@ -297,6 +297,37 @@ public sealed class LineSafetyTests : TrackTestBase
         Assert.Equal("half|all", File.ReadAllText(Srt(video)));
     }
 
+    [Theory]
+    [InlineData("old")]
+    [InlineData("the old text is longer than the new one")]
+    public async Task AFileThatAnotherProgramHoldsOpenIsStillWritten(string old)
+    {
+        var video = await OpenWithTrack();
+        File.WriteAllText(Srt(video), old);
+        // A player that lets others write, but not replace or delete, what it has open.
+        using (var player = new FileStream(Srt(video), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            Assert.Equal(Srt(video), await _vm.SaveSubtitleToVideoFolderAsync());
+        }
+        Assert.Equal("bir|iki", File.ReadAllText(Srt(video)));
+        Assert.Single(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public async Task AFileThatCannotBeWrittenAtAllStaysAsItIs()
+    {
+        var video = await OpenWithTrack();
+        File.WriteAllText(Srt(video), "the user's file");
+        using (var player = new FileStream(Srt(video), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // What the window reports as "could not be saved".
+            var error = await Record.ExceptionAsync(_vm.SaveSubtitleToVideoFolderAsync);
+            Assert.True(error is IOException or UnauthorizedAccessException, $"{error}");
+        }
+        Assert.Equal("the user's file", File.ReadAllText(Srt(video)));
+        Assert.Single(Directory.GetFiles(_folder));
+    }
+
     // MARK: - Undo
 
     [Fact]
