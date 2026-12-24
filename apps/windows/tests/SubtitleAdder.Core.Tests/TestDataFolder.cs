@@ -3,7 +3,10 @@ using SubtitleAdder.Core;
 
 namespace SubtitleAdder.Core.Tests;
 
-/// <summary>Points every default data path at a temporary folder before the first test touches a store.</summary>
+/// <summary>
+/// Points every default data path, and the temp folder the app works in and cleans up, at a folder of this run before the
+/// first test touches a store: neither the user's data nor the files of an app that is running are ever in reach.
+/// </summary>
 internal static class TestDataFolder
 {
     private static readonly string Folder = Path.Combine(Path.GetTempPath(), $"subtitle-adder-test-data-{Guid.NewGuid():N}");
@@ -11,10 +14,13 @@ internal static class TestDataFolder
     [ModuleInitializer]
     internal static void Use()
     {
-        Directory.CreateDirectory(Folder);
+        var realTemp = Path.GetTempPath();
+        var temp = Directory.CreateDirectory(Path.Combine(Folder, "tmp")).FullName;
         Environment.SetEnvironmentVariable(AppDataFolder.OverrideVariable, Folder);
+        Environment.SetEnvironmentVariable("TMP", temp);
+        Environment.SetEnvironmentVariable("TEMP", temp);
         // The shared stores keep their database open until the process ends, so each run removes what earlier runs left.
-        foreach (var old in Directory.GetDirectories(Path.GetTempPath(), "subtitle-adder-test-data-*"))
+        foreach (var old in Directory.GetDirectories(realTemp, "subtitle-adder-test-data-*"))
         {
             if (old == Folder || DateTime.UtcNow - Directory.GetCreationTimeUtc(old) < TimeSpan.FromMinutes(10)) continue;
             try { Directory.Delete(old, recursive: true); }

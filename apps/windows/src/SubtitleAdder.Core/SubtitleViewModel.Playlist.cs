@@ -306,8 +306,13 @@ public sealed partial class SubtitleViewModel
         _playlistCts = cts;
         var token = cts.Token;
 
-        // Lock the user's chosen target translation language for the entire batch run.
+        // The whole run uses what the toolbar and Settings say now; changing them later is for the next job.
         var batchTargetLanguage = _translationTarget;
+        var batchModel = _model;
+        var batchTranslationModel = _translationModel;
+        var batchDiarize = _diarize;
+        var batchSpeakerCount = _speakerCount;
+        var batchFormat = _exportFormat;
         var originalSourceLanguage = _language;
         var outDir = Path.Combine(Path.GetTempPath(), "SubtitleAdder");
         var stage2StartedIds = new HashSet<Guid>();
@@ -440,6 +445,11 @@ public sealed partial class SubtitleViewModel
                         chainTranslate: false,
                         sourceLanguageOverride: nextItem.SourceLanguage,
                         targetLanguageOverride: batchTargetLanguage,
+                        modelOverride: batchModel,
+                        translationModelOverride: batchTranslationModel,
+                        diarizeOverride: batchDiarize,
+                        speakerCountOverride: batchSpeakerCount,
+                        exportFormatOverride: batchFormat,
                         bypassQueueCheck: true);
                     await CurrentJob.ConfigureAwait(true);
                 }
@@ -479,8 +489,6 @@ public sealed partial class SubtitleViewModel
                     SubtitleLanguage.TranslationTargets.FirstOrDefault(l => l.Code != sourceSnapshot) is { } altTarget
                     ? altTarget.Code
                     : batchTargetLanguage;
-                var modelSnapshot = _translationModel;
-                var formatSnapshot = _exportFormat;
                 _activePlaylistItemId = null;
 
                 var initFraction = preTranslatedSnapshot.Count > 0 && sentencesSnapshot.Count > 0
@@ -500,8 +508,8 @@ public sealed partial class SubtitleViewModel
                     preTranslatedSnapshot,
                     targetSnapshot,
                     sourceSnapshot,
-                    modelSnapshot,
-                    formatSnapshot,
+                    batchTranslationModel,
+                    batchFormat,
                     token));
             }
 

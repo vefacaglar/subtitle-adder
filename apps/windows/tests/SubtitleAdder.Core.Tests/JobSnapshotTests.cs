@@ -95,6 +95,50 @@ public class JobSnapshotTests
         });
 
     [Fact]
+    public async Task APlaylistRunKeepsTheModelsAndTheFormatItWasStartedWith()
+    {
+        var folder = Directory.CreateTempSubdirectory("playlist-snapshot-").FullName;
+        string[] videos = [Path.Combine(folder, "one.mp4"), Path.Combine(folder, "two.mp4")];
+        foreach (var video in videos) File.WriteAllBytes(video, [1, 2, 3]);
+        using var ui = new UiThread();
+        await ui.Run(async () =>
+        {
+            var engine = new PipelinedTestEngineClient { AutoCompleteExtractAudio = true };
+            using var vm = new SubtitleViewModel(new ModelCatalog(engine), new InMemorySettingsStore(), new SynchronizationContextDispatcher());
+            vm.OfflineMode = false;
+            vm.Language = "en";
+            vm.TranslationTarget = "tr";
+            vm.Model = "small";
+            vm.TranslationModel = "madlad-3b";
+            vm.ExportFormat = SubtitleFormat.Srt;
+            vm.Diarize = false;
+            vm.AddToPlaylist(videos);
+            vm.StartPlaylist();
+            await Until(() => engine.TranscribeCalls.Count == 1, "first transcription");
+
+            vm.Model = "medium";
+            vm.TranslationModel = "nllb-1.3b";
+            vm.ExportFormat = SubtitleFormat.Vtt;
+            vm.Diarize = true;
+
+            for (var i = 0; i < videos.Length; i++)
+            {
+                await Until(() => engine.TranscribeCalls.Count == i + 1, $"transcription {i + 1}");
+                engine.FinishTranscribe(i, Make.Result("en", "", Lines(2)));
+                await Until(() => engine.TranslateCalls.Count == i + 1, $"translation {i + 1}");
+                engine.FinishTranslate(i, Translated(engine.TranslateCalls[i]));
+            }
+            await Until(() => vm.Playlist.All(p => p.State == PlaylistItemState.Completed), "the run");
+
+            Assert.All(engine.TranscribeCalls, call => Assert.Equal(("small", false), (call.Options.Model, call.Options.Diarize)));
+            Assert.All(engine.TranslateCalls, call => Assert.Equal("madlad-3b", call.Model));
+            Assert.All(videos, video => Assert.True(File.Exists(Path.ChangeExtension(video, ".srt"))));
+            Assert.All(videos, video => Assert.False(File.Exists(Path.ChangeExtension(video, ".vtt"))));
+        });
+        Directory.Delete(folder, recursive: true);
+    }
+
+    [Fact]
     public Task ADetectedLanguageEqualToTheTargetGetsTheSameFallbackInEveryPass() =>
         WithBackgroundTranslation(async (vm, engine) =>
         {
