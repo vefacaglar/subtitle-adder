@@ -57,6 +57,7 @@ import Testing
         let elapsed = ContinuousClock.now - started
         #expect(lines.count == 2)
         #expect(lines[0].utf8.count == 256 * chunks && lines[1] == "next")
-        #expect(elapsed < .seconds(5), "took \(elapsed)")
+        // Far above the linear time even on a loaded CI machine, far below the quadratic one.
+        #expect(elapsed < .seconds(30), "took \(elapsed)")
     }
 }

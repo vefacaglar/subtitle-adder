@@ -490,7 +490,8 @@ import Testing
     }
 
     @Test func shortcutsActOnlyWhileAPlayerIsOnScreen() async throws {
-        let url = try makeSilentWAV()
+        // Long enough not to play to its end before a loaded machine looks.
+        let url = try makeSilentWAV(seconds: 120)
         defer { try? FileManager.default.removeItem(at: url) }
         let vm = makeModel()
         let player = PlayerModel()
