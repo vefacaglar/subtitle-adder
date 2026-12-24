@@ -628,7 +628,7 @@ public sealed partial class SubtitleViewModel
     public void SetTranslationText(string text, Guid uid)
     {
         if (!_translations.TryGetValue(uid, out var entry) || entry.Text == text) return;
-        var updated = new Dictionary<Guid, TranslationEntry>(_translations) { [uid] = entry with { Text = text, NeedsReview = false } };
+        var updated = new Dictionary<Guid, TranslationEntry>(_translations) { [uid] = entry with { Text = text, NeedsReview = false, ByHand = true } };
         using var group = UndoStack.BeginGroup();
         ReplaceTranslations(updated, K("Çeviriyi Değiştir"));
     }

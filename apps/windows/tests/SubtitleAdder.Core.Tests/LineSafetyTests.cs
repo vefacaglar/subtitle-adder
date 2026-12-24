@@ -297,6 +297,28 @@ public sealed class LineSafetyTests : TrackTestBase
         Assert.Equal("half|all", File.ReadAllText(Srt(video)));
     }
 
+    /// <summary>What background translation made of the part is no reason to give up on the video.</summary>
+    [Fact]
+    public async Task ABatchRunTranscribesAStoppedTranscriptionAgainThatWasOnlyMachineTranslated()
+    {
+        var video = Video("a.mkv");
+        _vm.OpenVideo(video);
+        await _vm.TrackWork;
+        await TranscribeOneLineAndStop();
+        _vm.TranslateLines();
+        await FinishTranslation("half");
+        _vm.OpenVideo(Video("b.mkv"));
+        _vm.ClearPlaylist();
+        _vm.AddToPlaylist([video]);
+        var run = _vm.RunPlaylistAsync();
+        await Make.Eventually(() => _engine.Jobs.TranscribeCalls.Count == 2, "transcribed from the start");
+        _engine.Jobs.Finish(Make.Result("tr", "", Line(1, "yarım"), Line(2, "tamam")));
+        await Make.Eventually(() => _engine.Jobs.TranslateCalls.Count == 2, "translation");
+        _engine.Jobs.Finish(new EngineEvent.Translation("en", [Line(1, "half"), Line(2, "all")]));
+        await run.WaitAsync(Patience);
+        Assert.Equal("half|all", File.ReadAllText(Srt(video)));
+    }
+
     [Fact]
     public async Task ABatchRunKeepsTheTranslationsOfAStoppedTranscription()
     {

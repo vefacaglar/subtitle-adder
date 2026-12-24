@@ -46,6 +46,9 @@ public static class SubtitleDisplays
 /// </summary>
 public sealed record TranslationEntry(string Text, string SourceText, string Language, bool NeedsReview = false)
 {
+    /// <summary>The user wrote this text: it is their work, not something a new translation brings back.</summary>
+    public bool ByHand { get; init; }
+
     public bool IsStale(Sentence sentence) => SourceText != sentence.Text;
 }
 
