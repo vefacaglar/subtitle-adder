@@ -22,7 +22,7 @@ extension SubtitleViewModel {
         // Lines of a read that stopped half-way (and were kept because the user changed them) are not all of the track.
         if let video, foreground.video == video, foreground.embeddedTrack != nil, !foreground.embeddedComplete,
            media.read == nil {
-            media.notice = .key("Videodaki altyazının yalnızca bir kısmı yüklendi. Parçayı yeniden seç.")
+            media.notice = Self.partialReadNotice
         }
         guard let video, let engine = catalog.engine else { return }
         media.tracksTask = Task { [weak self] in
@@ -44,16 +44,25 @@ extension SubtitleViewModel {
     /// be the one that is heard.
     func transcriptionAudioTrack(for video: URL) -> Int? {
         if let choice = audioChoice(for: video) { return choice.stream }
-        let key = Self.sessionKey(video)
-        guard let audio = media.knownAudio[key], audio.count > 1, let position = media.playingAudio[key],
-              audio.indices.contains(position)
+        guard let audio = media.knownAudio[Self.sessionKey(video)], audio.count > 1,
+              let position = playingAudioPosition(of: video)
         else { return nil }
         return audio[position].index
     }
 
+    /// The position, among the engine's audio tracks, of the one the player plays. A player that sees another number of
+    /// tracks can't be paired by position, so the track is then unknown.
+    func playingAudioPosition(of video: URL) -> Int? {
+        let key = Self.sessionKey(video)
+        guard let audio = media.knownAudio[key], let playing = media.playingAudio[key],
+              playing.count == nil || playing.count == audio.count, audio.indices.contains(playing.position)
+        else { return nil }
+        return playing.position
+    }
+
     /// The player reports which of `video`'s audio tracks (by position) it plays.
-    func playerPlaysAudio(position: Int, of video: URL) {
-        media.playingAudio[Self.sessionKey(video)] = position
+    func playerPlaysAudio(position: Int, count: Int? = nil, of video: URL) {
+        media.playingAudio[Self.sessionKey(video)] = (position, count)
     }
 
     /// The user picked an audio track of the video on screen; returns what the player has to switch to.
@@ -69,8 +78,8 @@ extension SubtitleViewModel {
     }
 
     /// The same, picked in the player's own menu, which only knows positions.
-    func playerChoseAudio(position: Int) {
-        guard let audio = media.tracks?.audio, audio.indices.contains(position) else { return }
+    func playerChoseAudio(position: Int, count: Int) {
+        guard let audio = media.tracks?.audio, audio.count == count, audio.indices.contains(position) else { return }
         chooseAudio(stream: audio[position].index)
     }
 
@@ -235,9 +244,14 @@ extension SubtitleViewModel {
             : session.revision == read.revision && takesSnapshots(session)
         guard !busy, mayFill, !typing else {
             media.read = nil
+            // Typed text is committed first: it makes the lines the user's.
+            if session === foreground {
+                commitDraft()
+                commitTranslationDraft()
+            }
             // Part of a track that nobody changed must not stay as if it were all of it.
             if busy, read.applied, !session.embeddedComplete { dropEmbeddedLines(of: session) }
-            if !busy, read.applied, session.embeddedTrack == read.track {
+            if read.applied, session.embeddedTrack == read.track, !session.embeddedComplete {
                 media.notice = .key("Videodaki altyazının yalnızca bir kısmı yüklendi: okunurken altyazı değişti. Parçayı yeniden seç.")
             } else if !busy, !read.applied, !read.automatic {
                 media.notice = Self.outdatedReadNotice
@@ -310,10 +324,13 @@ extension SubtitleViewModel {
             stopJob(of: session)
             undoManager?.removeAllActions()
             session.load(embeddedTrack: read.track, lines: lines, complete: true, language: language)
+            // A notice about the half-read lines this replaces no longer applies.
+            media.notice = nil
         }
         // Lines that are nowhere on disk and can't be had again (an unsaved transcription) are asked about too.
-        let onDisk = !session.hasUnsavedEdits && (session.savedSubtitleName != nil
-            || (session.loadedSubtitle != nil && session.translations.isEmpty))
+        // With a translation, what was saved is the translation: the lines themselves are not on disk.
+        let onDisk = !session.hasUnsavedEdits && session.translations.isEmpty
+            && (session.savedSubtitleName != nil || session.loadedSubtitle != nil)
         let losesLines = session.hasUnsavedEdits
             || (!session.sentences.isEmpty && !onDisk && !session.isReconstructible)
         if losesLines || session.isWorking {
@@ -321,6 +338,10 @@ extension SubtitleViewModel {
         } else {
             replace()
         }
+    }
+
+    static var partialReadNotice: LocalizedMessage {
+        .key("Videodaki altyazının yalnızca bir kısmı yüklendi. Parçayı yeniden seç.")
     }
 
     private static var outdatedReadNotice: LocalizedMessage {
@@ -337,12 +358,17 @@ extension SubtitleViewModel {
 
     /// Stops the read (of `session`, when given). Lines of a half-read track that nobody changed go with it, so the
     /// list never shows part of a track as if it were all of it.
-    func stopEmbeddedRead(of session: VideoSession? = nil) {
+    func stopEmbeddedRead(of session: VideoSession? = nil, replacingLines: Bool = false) {
         guard let read = media.read, session == nil || read.session === session else { return }
         media.readTask?.cancel()
         media.readTask = nil
         media.read = nil
-        if read.applied, !read.session.embeddedComplete { dropEmbeddedLines(of: read.session) }
+        guard read.applied, !read.session.embeddedComplete else { return }
+        dropEmbeddedLines(of: read.session)
+        // Lines the user changed stay, and they are only part of the track.
+        if !replacingLines, read.session === foreground, read.session.embeddedTrack != nil {
+            media.notice = Self.partialReadNotice
+        }
     }
 
     private func dropEmbeddedLines(of session: VideoSession) {

@@ -20,11 +20,13 @@ final class SubtitleViewModel {
         didSet {
             guard language != oldValue else { return }
             defaults.set(language, forKey: Self.languageDefaultsKey)
-            // Picking a language is the user's word on what the lines are in.
-            foreground.linesSourceLanguage = nil
+            // Picking a language is the user's word on what the lines are in; lines read from a track of the video
+            // keep the track's own language, and the translation target stays.
+            let fromTrack = foreground.embeddedTrack != nil
+            if !fromTrack { foreground.linesSourceLanguage = nil }
             modelNotice = nil
             reconcileModelSelection()
-            reconcileTranslationTarget()
+            if !fromTrack { reconcileTranslationTarget() }
         }
     }
     var model: String {

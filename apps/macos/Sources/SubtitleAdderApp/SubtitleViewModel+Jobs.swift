@@ -50,7 +50,7 @@ extension SubtitleViewModel {
         // The playlist run owns the video while it works on it; stopping the run is the way to get it back.
         guard session.batchItemID == nil else { return }
         // Generating replaces the lines; a track still being read into them stops first.
-        if case .generate = kind { stopEmbeddedRead(of: session) }
+        if case .generate = kind { stopEmbeddedRead(of: session, replacingLines: true) }
         let settings = settings ?? currentJobSettings()
         guard preflight(kind, on: session, settings: settings) else { return }
         noteRecentJob(session)
@@ -229,7 +229,7 @@ extension SubtitleViewModel {
     /// queue (the run took the lane) and never chains into a translation (the run hands it off afterwards).
     func startGenerate(_ session: VideoSession, thenTranslate: Bool, settings: JobSettings, batchItem: UUID?) {
         guard let video = session.video else { return }
-        stopEmbeddedRead(of: session)
+        stopEmbeddedRead(of: session, replacingLines: true)
         guard let engine = catalog.engine else {
             engineMissing(session)
             return

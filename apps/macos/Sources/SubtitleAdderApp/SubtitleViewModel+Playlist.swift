@@ -316,6 +316,8 @@ extension SubtitleViewModel {
         }
         // From here on the run owns the video: nothing else loads lines into it until the item is through.
         session.batchItemID = item.id
+        // Half a track that the user changed is not dropped, but translating and saving it would pass for the whole.
+        if session.embeddedTrack != nil, !session.embeddedComplete { return .failed(Self.partialReadNotice) }
         // Lines in place are used as they are, no transcription (as on Windows). Once translations are saved as
         // `<video>.<fmt>` a sidecar may be an earlier translation; the list can't tell, so that run translates it again.
         if session.sentences.isEmpty {

@@ -123,6 +123,68 @@ import Testing
         #expect(vm.transcriptionAudioTrack(for: video) == 1)
     }
 
+    @Test func aPlayerThatSeesOtherTracksIsNotPairedByPosition() async throws {
+        let vm = try makeModel()
+        let video = try makeVideo()
+        await show(vm, video)
+        vm.playerPlaysAudio(position: 1, count: 3, of: video)
+        #expect(vm.transcriptionAudioTrack(for: video) == nil)
+        vm.playerChoseAudio(position: 1, count: 3)
+        #expect(vm.audioChoice(for: video) == nil)
+        vm.playerPlaysAudio(position: 1, count: 2, of: video)
+        #expect(vm.transcriptionAudioTrack(for: video) == 2)
+    }
+
+    @Test func pickingTheSpokenLanguageLeavesTrackLinesAndTheTargetAlone() async throws {
+        let tracks = #"""
+        echo '{"event": "tracks", "audio": [], "subtitles": [{"index": 3, "language": "en", "codec": "subrip", "kind": "text", "default": true, "forced": false}]}'
+        """#
+        let vm = try makeModel(tracks: tracks)
+        vm.translationTarget = "de"
+        await show(vm, try makeVideo())
+        vm.language = "de"
+        #expect(vm.translationSource == "en" && vm.translationTarget == "de")
+    }
+
+    /// Emits half a track and then waits for the file `go`.
+    private func halfRead(go: URL) -> String {
+        #"""
+        echo '{"event": "subtitles", "track": 3, "complete": false, "sentences": [{"id": 1, "start": 0, "end": 1, "text": "Half", "words": []}]}'
+        """# + "\nwhile [ ! -e '\(go.path)' ]; do sleep 0.02; done"
+    }
+
+    @Test func stoppingAHalfReadTrackWithEditedLinesSaysSoAndABatchRunDoesNotTranslateThem() async throws {
+        let go = FileManager.default.temporaryDirectory.appending(path: "go-\(UUID().uuidString)")
+        defer { try? Data().write(to: go) }
+        let vm = try makeModel(subtitles: halfRead(go: go))
+        let video = try makeVideo()
+        vm.openVideo(video)
+        vm.showTracks(of: video)
+        await vm.media.tracksTask?.value
+        for _ in 0..<600 where vm.sentences.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        vm.setText("Mine", for: vm.sentences[0].uid)
+
+        vm.offlineMode = false
+        vm.diarize = false
+        vm.addToPlaylist([video], sourceLanguage: "tr")
+        vm.startPlaylist()
+        await vm.playlistTask?.value
+        #expect(vm.sentences.map(\.text) == ["Mine"] && !vm.hasTranslations)
+        #expect(vm.playlist.first?.state == .failed)
+        #expect(vm.media.notice == SubtitleViewModel.partialReadNotice)
+    }
+
+    @Test func aTranslatedAndSavedTranscriptIsStillAskedAbout() async throws {
+        let vm = try makeModel()
+        try await showWithUnsavedLines(vm)
+        let line = vm.sentences[0]
+        vm.translations = [line.uid: TranslationEntry(text: "Saved", sourceText: line.text, language: "en")]
+        vm.savedSubtitleName = "film.srt"
+        vm.chooseSubtitleTrack(3)
+        await vm.media.readTask?.value
+        #expect(vm.pendingOpen != nil && vm.sentences.map(\.text) == ["Recognized"])
+    }
+
     @Test func aSingleAudioTrackIsLeftToTheEngine() {
         let vm = SubtitleViewModel(
             catalog: ModelCatalog(engine: nil), defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!,

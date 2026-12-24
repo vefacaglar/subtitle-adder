@@ -38,7 +38,8 @@ extension SubtitleViewModel {
             return false
         }
         stopJob(of: session)
-        stopEmbeddedRead(of: session)
+        stopEmbeddedRead(of: session, replacingLines: true)
+        if session === foreground { media.notice = nil }
         if session === foreground { undoManager?.removeAllActions() }
         session.load(subtitle: url, lines: parsed)
         return true
