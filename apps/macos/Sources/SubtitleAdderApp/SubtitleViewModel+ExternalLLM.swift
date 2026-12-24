@@ -98,7 +98,6 @@ extension SubtitleViewModel {
                 switch event {
                 case .translation(let language, let translated):
                     session.applyBackgroundTranslation(translated, language: language, batch: batch)
-                    if updatesToolbar(for: session) { translationTarget = language }
                     session.updateAsyncFraction()
                 case .stage(let stage, let part):
                     // The model's own progress through this batch, on top of what was translated before it.

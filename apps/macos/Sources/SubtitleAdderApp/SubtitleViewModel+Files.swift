@@ -260,6 +260,11 @@ extension SubtitleViewModel {
         else { return }
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return }
+        // Part of a track of the video would pass for the whole subtitle in the file; saving it is left to the user.
+        guard session.embeddedTrack == nil || session.embeddedComplete else {
+            if session === foreground { media.notice = Self.partialReadNotice }
+            return
+        }
         await saveSubtitle(of: session, translated: true, format: format)
     }
 

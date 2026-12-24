@@ -63,8 +63,7 @@ extension SubtitleViewModel {
     }
 
     /// Stores translated lines in `session` (the one on screen when not given); see `VideoSession.storeTranslations`.
-    /// The toolbar's target follows the language of what arrived, but only when the video is on screen: a translation
-    /// that lands in a video in the background doesn't change what the user has chosen.
+    /// The toolbar's target stays as it is: what the user picks there while a job runs is for the next one.
     func storeTranslations(
         _ pairs: [(result: Sentence, original: Sentence)], language: String, merge: Bool,
         preserveOtherLanguages: Bool = false, reviewFallback: [UUID: TranslationEntry]? = nil,
@@ -75,7 +74,6 @@ extension SubtitleViewModel {
             pairs, language: language, merge: merge, preserveOtherLanguages: preserveOtherLanguages,
             reviewFallback: reviewFallback
         )
-        if updatesToolbar(for: session) { translationTarget = language }
     }
 
     // MARK: - Editing the translation text

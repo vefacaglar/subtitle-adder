@@ -268,6 +268,37 @@ import Testing
         #expect(vm.sentences.map(\.text) == ["Mine"] && vm.media.notice != nil)
     }
 
+    @Test func aHalfReadTrackIsNeverSavedByItself() async throws {
+        let half = #"""
+        echo '{"event": "subtitles", "track": 3, "complete": false, "sentences": [{"id": 1, "start": 0, "end": 1, "text": "Half", "words": []}]}'
+        echo '{"event": "error", "message": "boom"}'
+        exit 1
+        """#
+        let vm = try makeModel(subtitles: half)
+        let video = try makeVideo()
+        await show(vm, video)
+        vm.setText("Mine", for: vm.sentences[0].uid)
+        let line = vm.sentences[0]
+        vm.translations = [line.uid: TranslationEntry(text: "Translated", sourceText: line.text, language: "en")]
+        vm.media.notice = nil
+
+        vm.autoSaveSubtitle = true
+        await vm.autoSaveTranslationIfEnabled()
+        let file = video.deletingPathExtension().appendingPathExtension("srt")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(vm.media.notice == SubtitleViewModel.partialReadNotice)
+    }
+
+    @Test func aTranslationThatArrivesLeavesTheChosenTargetAlone() async throws {
+        let vm = try makeModel()
+        await show(vm, try makeVideo())
+        vm.translationTarget = "es"
+        let line = vm.sentences[0]
+        let result = Sentence(id: line.id, start: line.start, end: line.end, text: "Aus dem Video")
+        vm.storeTranslations([(result: result, original: line)], language: "de", merge: true)
+        #expect(vm.translations[line.uid]?.language == "de" && vm.translationTarget == "es")
+    }
+
     @Test func aPictureTrackIsReadOnceAndAShownVideoIsNotListedAgain() async throws {
         let log = FileManager.default.temporaryDirectory.appending(path: "pictures-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: log) }
